@@ -9,4 +9,3 @@ list_val=max(list_val,1);%make sure we have valid value so that list don't disap
 
 set(list_handle,'String',list_string);%set content string
 set(list_handle,'Value',list_val); %select item
-

@@ -15,6 +15,3 @@ else
     original = get(handles,'String');%get original text
     set(handles,'String',[{message};original]);%append and output
 end
-
-% pause so we can see the update
-%pause(0.001);

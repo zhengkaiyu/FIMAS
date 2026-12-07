@@ -1,81 +1,49 @@
-function [ message ] = display_datainfo( obj, data_idx, output_to )
+function [ status, message ] = display_datainfo( obj, data_idx, output_to )
 %DISP_DATAINFO display file indata_formation in tables or text field
 %   specify which data data_format and the file index
 
 %% function complete
 
-if data_idx>=1
-    f_name=fieldnames(obj.data(data_idx).datainfo);
-    content=cell(length(f_name)-3,2);%add two base field and minus 5 dims
-    content{1,1}='dataname';
-    content{1,2}=obj.data(data_idx).dataname;
-    content{2,1}='datatype';
-    content{2,2}=obj.data(data_idx).datatype;
-    f_idx=0;o_idx=3;
-    while f_idx<length(f_name)
-        f_idx=f_idx+1;
-        switch f_name{f_idx}
-            %case {'t','X','Y','Z','T'}
-            %not to display
-            case {''}
-                
-            otherwise
-                f_val=obj.data(data_idx).datainfo.(f_name{f_idx});%field_value
-                if isnumeric(f_val)
-                    content{o_idx,1}=f_name{f_idx};%field name
-                    if numel(f_val)>10
-                        content{o_idx,2}=sprintf('matrix of size %d x %d',size(f_val,1),size(f_val,2));
-                    else
-                        content{o_idx,2}=f_val;
-                    end
-                    o_idx=o_idx+1;
-                else
-                    if islogical(f_val)
-                        content{o_idx,1}=f_name{f_idx};%field name
-                        content{o_idx,2}=f_val;
-                        o_idx=o_idx+1;
-                    else
-                        content{o_idx,1}=f_name{f_idx};%field name
-                        if ishandle(f_val)
-                            % problem with matlab root object
-                            if f_val~=0
-                                content{o_idx,2}=sprintf('handle of %s type',f_val.Type);
-                            else
-                                content{o_idx,2}=f_val;
-                            end
-                        else
-                            if iscell(f_val)
-                                content{o_idx,2}=char(f_val)';
-                            else
-                                if isa(f_val,'matlab.graphics.axis.Axes')
-                                    if f_val.isvalid
-                                        content{o_idx,2}=f_val.Tag;
-                                    else
-                                        content{o_idx,2}=[];
-                                    end
-                                else
-                                    if isstruct(f_val)
-                                        content{o_idx,2}=sprintf('structured data');
-                                    else
-                                        content{o_idx,2}=f_val;
-                                    end
-                                end
-                            end
-                        end
-                        o_idx=o_idx+1;
-                    end
-                end
+status = false;
+message='empty';
+
+try
+    % Initialize content with base fields.
+    content = { 'dataname', obj.data(data_idx).dataname;
+                'datatype', obj.data(data_idx).datatype };
+
+    % If datainfo exists, extract it recursively using exhaust_disp.
+    if isfield(obj.data(data_idx), 'datainfo')
+        % 'datainfo' is the base label for recursive extraction.
+        dataInfoContent = exhaust_display_fields(obj.data(data_idx).datainfo, '');
+        % Append the recursive output.
+        content = [content; dataInfoContent];
+    end
+
+    % Convert every value to a string using convert_to_str.
+    content(:,2) = cellfun(@convert_to_str, content(:,2), 'UniformOutput', false);
+
+    % Output handling:
+    if isempty(output_to)
+        % Print each entry to the command window.
+        for i = 1:size(content, 1)
+            fprintf('%s: %s\n', content{i,1}, content{i,2});
+        end
+        message = content;
+    elseif ishandle(output_to)
+        % Assume output_to is a valid handle (e.g., a uitable)
+        set(output_to, 'Data', content);
+        message = content;
+    else
+         % Otherwise, output to the command line
+        for i = 1:size(content,1)
+            fprintf('%s: %s\n', content{i,1}, content{i,2});
         end
     end
-    info=cellfun(@(x)num2str(x),content,'UniformOutput',false);
-else
-    info=[];
-end
-if isempty(output_to)
-    %default output to pipe
-    cellfun(@(x)fprintf(1,'%s\n',x),info');
-    message=info;
-else
-    set(output_to,'data',info);
+
+    status = true;
+
+catch exception
+    message = sprintf('%s\n', exception.message);
 end
 end

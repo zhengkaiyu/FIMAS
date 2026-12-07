@@ -1,0 +1,60 @@
+function res = expfitfun(lambda,t_fit,t,f_t,FIR)
+%   lamda=1/tau is 1xm vector of the inverse of the decay time constants
+%   t_fit is a nx1 logic vector for fitting interval of t
+%   t is the nx1 double of time vector
+%   f_t is the f(t) nx1 double of function value vector
+%   FIR is the nx1 double of the finite instrumental response
+
+% initialise residual vector
+res=[];
+
+try
+    % force into column format nx1, n time sample points
+        t=t(:);f_t=f_t(:);
+        % size check t and f_t
+    if numel(f_t)==numel(t)
+        n_tsamp=numel(t);    
+    else
+        errordlg(sprintf('%s\n','size mismatch between t and f_t'));
+        return;
+    end
+
+    % size check FIR
+    FIR=FIR(:);
+    if numel(FIR)==numel(t)
+
+    else
+        if isempty(FIR)
+            % no FIR 
+
+        else
+            % need to resample FIR to current t
+
+        end
+    end
+
+    % force into 1xm m exponential components
+    lambda=lambda(:)';
+    n_exp=numel(lambda);
+    
+    % prealloc coeff
+    coeff=zeros(n_exp,1);
+
+
+    X=exp(-lambda*t);
+
+    % convolve FIR into exponential decays
+    X=ifft(fft_FIR.*fft(X,m,1),m,1);
+
+    % calculate coefficient for each exponents
+    coeff = X\f_t;
+    % constraint to only positive coefficient
+    coeff=coeff.*(coeff>=0);
+
+    z = X*coeff;
+    res=sum((z(t_fit)-f_t(t_fit)).^2);
+
+catch exception
+    message=exception.message;
+    errordlg(sprintf('%s\n',message));
+end

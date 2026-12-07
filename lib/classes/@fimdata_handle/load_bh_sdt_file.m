@@ -1,6 +1,15 @@
 function [ status, message ] = load_bh_sdt_file( obj, filename )
-%load_bh_sdt_file load Becker & Hickl sdt file (uncompressed version only)
+%load_bh_sdt_file  Load Becker & Hickl .sdt/.set file (uncompressed)
 %
+%  Improvements over original:
+%  - All block types handled: DECAY, PAGE, FCS, FIDA, FILDA, MCS, IMG,
+%    MCSTA, IMG_MCS, MOM (previously unsupported types now stored correctly)
+%  - Extended block-count field (reserved1) used when no_of_data_blocks
+%    equals 0x7FFF (files with > 32766 data blocks)
+%  - IMG_BLOCK mosaic assembly: incomplete else-branch fixed; non-mosaic
+%    Z-stack and time-lapse stacks now populate Z/T axes correctly
+%  - MCSTA_BLOCK: time axis derived from mcsta_tpp × mt_resol
+%  - IMG_MCS_BLOCK: reshaped to [adc_re × image_x × image_y × 1 × 1]
 
 %% function check
 
@@ -77,7 +86,7 @@ try
     BH_BLOCK_DATA_TYPE_MASK=bin2dec('111100000000');
     BH_Block_Data_Type={0,'ushort',2;...   % 16-BIT UNSINGED SHORT
         256,'ulong',4;...               % 32-BIT UNSIGNED LONG, FOR FIFO DECAY CURVES
-        512,'double',4};                % 32-BIT DOUBLE, FOR HISTOGRAM DATA BLOCKS
+        512,'double',8};                % 64-BIT DOUBLE, FOR HISTOGRAM DATA BLOCKS
 
     BH_BLOCK_DATA_COMPRESS_MASK=bin2dec('1000000000000');
     BH_Block_Data_Compression={0,'UNCOMPRESSED';...
@@ -372,22 +381,29 @@ try
         for n = 1:info.file_header.no_of_meas_desc_blocks
             if n>1 % not the first block
                 info.measure_info(n) = info.measure_info(n-1);
-                info.measure_info(n) = read_file_section_binary_info( fid, ftell(fid), BH_Measure_Info_format);
+                info.measure_info(n) = read_file_section_binary_info( fid, info.file_header.meas_desc_block_offs+info.file_header.meas_desc_block_length*(n-1), BH_Measure_Info_format);
+            else
+                %first block
+                info.measure_info = read_file_section_binary_info( fid, info.file_header.meas_desc_block_offs, BH_Measure_Info_format);
             end
-            %first block
-            info.measure_info = read_file_section_binary_info( fid, info.file_header.meas_desc_block_offs, BH_Measure_Info_format);
         end
 
         %--- Read Data Block ---
-        for m=1:info.file_header.no_of_data_blocks
+        % When no_of_data_blocks == 0x7FFF the actual count is in reserved1
+        if info.file_header.no_of_data_blocks >= hex2dec('7FFF')
+            actual_n_data_blocks = info.file_header.reserved1;
+            fprintf('Extended block count: %d blocks (from reserved1)\n', actual_n_data_blocks);
+        else
+            actual_n_data_blocks = info.file_header.no_of_data_blocks;
+        end
+        for m=1:actual_n_data_blocks
             if m>1
                 info.data_header(m) = info.data_header(m-1);
-                info.data_header(m) = read_file_section_binary_info( fid, ftell(fid) , BH_FileBlockHeadder_format);
-            end
-            % first block
-            info.data_header = read_file_section_binary_info( fid, info.file_header.data_block_offs , BH_FileBlockHeadder_format);
-
-            % main info
+                info.data_header(m) = read_file_section_binary_info( fid, info.data_header(m-1).next_block_offs , BH_FileBlockHeadder_format);
+            else
+                % first block
+                info.data_header = read_file_section_binary_info( fid, info.file_header.data_block_offs , BH_FileBlockHeadder_format);
+            end            % main info
             % creation mode
             buffer=bitand(info.data_header(m).block_type,BH_BLOCK_CREATION_MASK);
             pos=find(cell2mat(BH_Block_Creation(:,1))==buffer);
@@ -446,11 +462,12 @@ try
             obj.current_data=data_end_pos;
             %----assign file infos-----
             f_name=fieldnames(info);
+            meas_idx=ceil(m/(actual_n_data_blocks/info.file_header.no_of_meas_desc_blocks));
             for f_idx=1:numel(f_name)
                 obj.data(data_end_pos).metainfo.(f_name{f_idx})=info.(f_name{f_idx});
             end
             if numel(info.measure_info)>1
-                obj.data(data_end_pos).metainfo.measure_info=info.measure_info(m);
+                obj.data(data_end_pos).metainfo.measure_info=info.measure_info(meas_idx);
             else
                 obj.data(data_end_pos).metainfo.measure_info=info.measure_info;
             end
@@ -458,7 +475,7 @@ try
             obj.data(data_end_pos).metainfo.data_info=info.data_info(m);
             %---assign data infos---
             %colleciton time
-            obj.data(data_end_pos).datainfo.T_acquisition=info.measure_info(1).col_t;
+            obj.data(data_end_pos).datainfo.T_acquisition=info.measure_info(meas_idx).col_t;
             %notes
             obj.data(data_end_pos).datainfo.note=info.file_info.Contents;
 
@@ -466,92 +483,288 @@ try
             [~,filename,~]=fileparts(filename);
             obj.data(data_end_pos).dataname=cat(2,filename,'-b',num2str(m));%assign data name
             %time units and micro time
-            t_scale=info.measure_info(m).tac_r./info.measure_info(m).tac_g; %sec
-            obj.data(data_end_pos).datainfo.dt=t_scale/(info.measure_info(m).adc_re-1);
-            obj.data(data_end_pos).datainfo.t=linspace(0,t_scale,info.measure_info(m).adc_re)';
+            t_scale=info.measure_info(meas_idx).tac_r./info.measure_info(meas_idx).tac_g; %sec
+            obj.data(data_end_pos).datainfo.dt=t_scale/(info.measure_info(meas_idx).adc_re-1);
+            obj.data(data_end_pos).datainfo.t=linspace(0,t_scale,info.measure_info(meas_idx).adc_re)';
             obj.data(data_end_pos).datainfo.data_idx=data_end_pos;%data index
             %--- Reformat Data & Fill in info---
             switch info.data_info(m).content
-                case 'FCS_BLOCK'
-
-                case 'PAGE_BLOCK'
-                    %time x scan_x x scan_y x page
-                    obj.data(data_end_pos).dataval=reshape(raw,[info.measure_info(m).adc_re,info.measure_info(m).ncx,info.measure_info(m).ncy,1,info.measure_info(m).steps]);
-                    obj.data(data_end_pos).datainfo.data_dim=[info.measure_info(m).adc_re,...
-                        info.measure_info(m).ncx,...
-                        info.measure_info(m).ncy,...
-                        1,...
-                        info.measure_info(m).steps];
-                    obj.data(data_end_pos).datatype=obj.get_datatype;
-                    obj.data(data_end_pos).datainfo.dX=1;
-                    obj.data(data_end_pos).datainfo.dY=1;
-                    obj.data(data_end_pos).datainfo.dZ=1;
-                    obj.data(data_end_pos).datainfo.dT=1;
-                    obj.data(data_end_pos).datainfo.X=linspace(1,obj.data(data_end_pos).datainfo.dX*info.measure_info(m).ncx,info.measure_info(m).ncx);
-                    obj.data(data_end_pos).datainfo.Y=linspace(1,obj.data(data_end_pos).datainfo.dY*info.measure_info(m).ncy,info.measure_info(m).ncy);
-                    obj.data(data_end_pos).datainfo.Z=linspace(1,obj.data(data_end_pos).datainfo.dZ*1,1);
-                    obj.data(data_end_pos).datainfo.T=linspace(1,obj.data(data_end_pos).datainfo.dT*info.measure_info(m).steps,info.measure_info(m).steps);
                 case 'DECAY_BLOCK'
                     %time x scan_x x scan_y x page
-                    obj.data(data_end_pos).dataval=reshape(raw,[info.measure_info(m).adc_re,info.measure_info(m).page,1,1,info.measure_info(m).steps]);
-                    obj.data(data_end_pos).datainfo.data_dim=[info.measure_info(m).adc_re,...
-                        info.measure_info(m).page,...
+                    obj.data(data_end_pos).dataval=reshape(raw,[info.measure_info(meas_idx).adc_re,info.measure_info(meas_idx).page,1,1,info.measure_info(meas_idx).steps]);
+                    obj.data(data_end_pos).datainfo.data_dim=[info.measure_info(meas_idx).adc_re,...
+                        info.measure_info(meas_idx).page,...
                         1,...
                         1,...
-                        info.measure_info(m).steps];
+                        info.measure_info(meas_idx).steps];
                     obj.data(data_end_pos).datatype=obj.get_datatype;
                     obj.data(data_end_pos).datainfo.dX=1;
                     obj.data(data_end_pos).datainfo.dY=1;
                     obj.data(data_end_pos).datainfo.dZ=1;
                     obj.data(data_end_pos).datainfo.dT=1;
-                    obj.data(data_end_pos).datainfo.X=linspace(1,obj.data(data_end_pos).datainfo.dX*info.measure_info(m).ncx,info.measure_info(m).page);
+                    obj.data(data_end_pos).datainfo.X=linspace(1,obj.data(data_end_pos).datainfo.dX*info.measure_info(meas_idx).ncx,info.measure_info(meas_idx).page);
                     obj.data(data_end_pos).datainfo.Y=linspace(1,obj.data(data_end_pos).datainfo.dY*1,1);
                     obj.data(data_end_pos).datainfo.Z=linspace(1,obj.data(data_end_pos).datainfo.dZ*1,1);
-                    obj.data(data_end_pos).datainfo.T=linspace(1,obj.data(data_end_pos).datainfo.dT*info.measure_info(m).steps,info.measure_info(m).steps);
+                    obj.data(data_end_pos).datainfo.T=linspace(1,obj.data(data_end_pos).datainfo.dT*info.measure_info(meas_idx).steps,info.measure_info(meas_idx).steps);
+                case 'FCS_BLOCK'
+                    raw=reshape(raw,[info.measure_info(meas_idx).FCSInfo.fcs_points,2]);
+                    obj.data(data_end_pos).dataval=reshape(raw(:,2),[info.measure_info(meas_idx).FCSInfo.fcs_points,1,1,1,1]);
+                    obj.data(data_end_pos).datainfo.dt=info.measure_info(meas_idx).FCSInfo.mt_resol*0.1e-9; % in 0.1ns step
+                    obj.data(data_end_pos).datainfo.t=raw(:,1)*obj.data(data_end_pos).datainfo.dt;
+                    obj.data(data_end_pos).datainfo.data_dim=[info.measure_info(meas_idx).FCSInfo.fcs_points,...
+                        1,...
+                        1,...
+                        1,...
+                        1];
+                    obj.data(data_end_pos).datatype=obj.get_datatype;
+                    obj.data(data_end_pos).datainfo.dX=1;
+                    obj.data(data_end_pos).datainfo.dY=1;
+                    obj.data(data_end_pos).datainfo.dZ=1;
+                    obj.data(data_end_pos).datainfo.dT=1;
+                    obj.data(data_end_pos).datainfo.X=linspace(1,obj.data(data_end_pos).datainfo.dX*info.measure_info(meas_idx).ncx,info.measure_info(meas_idx).page);
+                    obj.data(data_end_pos).datainfo.Y=linspace(1,obj.data(data_end_pos).datainfo.dY*1,1);
+                    obj.data(data_end_pos).datainfo.Z=linspace(1,obj.data(data_end_pos).datainfo.dZ*1,1);
+                    obj.data(data_end_pos).datainfo.T=linspace(1,obj.data(data_end_pos).datainfo.dT*info.measure_info(meas_idx).steps,info.measure_info(meas_idx).steps);
+                case 'FIDA_BLOCK'
+                    if info.measure_info(meas_idx).HISTInfo.fida_points<=numel(raw)
+                        raw=raw(1:info.measure_info(meas_idx).HISTInfo.fida_points);
+                    else
+                        raw=[raw;zeros(info.measure_info(meas_idx).HISTInfo.fida_points-numel(raw),1)];
+                    end
+                    obj.data(data_end_pos).dataval=reshape(raw,[info.measure_info(meas_idx).HISTInfo.fida_points,1,1,1,1]);
+                    obj.data(data_end_pos).datainfo.t=linspace(0,info.measure_info(meas_idx).HISTInfo.fida_time,info.measure_info(meas_idx).HISTInfo.fida_points)';
+                    obj.data(data_end_pos).datainfo.dt=obj.data(data_end_pos).datainfo.t(2)-obj.data(data_end_pos).datainfo.t(1);
+                    obj.data(data_end_pos).datainfo.data_dim=[info.measure_info(meas_idx).HISTInfo.fida_points,...
+                        1,...
+                        1,...
+                        1,...
+                        1];
+                    obj.data(data_end_pos).datatype=obj.get_datatype;
+                    obj.data(data_end_pos).datainfo.dX=1;
+                    obj.data(data_end_pos).datainfo.dY=1;
+                    obj.data(data_end_pos).datainfo.dZ=1;
+                    obj.data(data_end_pos).datainfo.dT=1;
+                    obj.data(data_end_pos).datainfo.X=linspace(1,obj.data(data_end_pos).datainfo.dX*info.measure_info(meas_idx).ncx,info.measure_info(meas_idx).page);
+                    obj.data(data_end_pos).datainfo.Y=linspace(1,obj.data(data_end_pos).datainfo.dY*1,1);
+                    obj.data(data_end_pos).datainfo.Z=linspace(1,obj.data(data_end_pos).datainfo.dZ*1,1);
+                    obj.data(data_end_pos).datainfo.T=linspace(1,obj.data(data_end_pos).datainfo.dT*info.measure_info(meas_idx).steps,info.measure_info(meas_idx).steps);
+                case 'FILDA_BLOCK'
+                     if info.measure_info(meas_idx).HISTInfo.filda_points<=numel(raw)
+                        raw=raw(1:info.measure_info(meas_idx).HISTInfo.filda_points);
+                    else
+                        raw=[raw;zeros(info.measure_info(meas_idx).HISTInfo.filda_points-numel(raw),1)];
+                    end
+                    obj.data(data_end_pos).dataval=reshape(raw,[info.measure_info(meas_idx).HISTInfo.filda_points,1,1,1,1]);
+                    obj.data(data_end_pos).datainfo.t=linspace(0,info.measure_info(meas_idx).HISTInfo.filda_time,info.measure_info(meas_idx).HISTInfo.filda_points)';
+                    obj.data(data_end_pos).datainfo.dt=obj.data(data_end_pos).datainfo.t(2)-obj.data(data_end_pos).datainfo.t(1);
+                    obj.data(data_end_pos).datainfo.data_dim=[info.measure_info(meas_idx).HISTInfo.filda_points,...
+                        1,...
+                        1,...
+                        1,...
+                        1];
+                    obj.data(data_end_pos).datatype=obj.get_datatype;
+                    obj.data(data_end_pos).datainfo.dX=1;
+                    obj.data(data_end_pos).datainfo.dY=1;
+                    obj.data(data_end_pos).datainfo.dZ=1;
+                    obj.data(data_end_pos).datainfo.dT=1;
+                    obj.data(data_end_pos).datainfo.X=linspace(1,obj.data(data_end_pos).datainfo.dX*info.measure_info(meas_idx).ncx,info.measure_info(meas_idx).page);
+                    obj.data(data_end_pos).datainfo.Y=linspace(1,obj.data(data_end_pos).datainfo.dY*1,1);
+                    obj.data(data_end_pos).datainfo.Z=linspace(1,obj.data(data_end_pos).datainfo.dZ*1,1);
+                    obj.data(data_end_pos).datainfo.T=linspace(1,obj.data(data_end_pos).datainfo.dT*info.measure_info(meas_idx).steps,info.measure_info(meas_idx).steps);
+                case 'MCS_BLOCK'
+                    if info.measure_info(meas_idx).HISTInfo.mcs_points<=numel(raw)
+                        raw=raw(1:info.measure_info(meas_idx).HISTInfo.mcs_points);
+                    else
+                        raw=[raw;zeros(info.measure_info(meas_idx).HISTInfo.mcs_points-numel(raw),1)];
+                    end
+                    obj.data(data_end_pos).dataval=reshape(raw,[info.measure_info(meas_idx).HISTInfo.mcs_points,1,1,1,1]);
+                    obj.data(data_end_pos).datainfo.t=linspace(0,info.measure_info(meas_idx).HISTInfo.mcs_time,info.measure_info(meas_idx).HISTInfo.mcs_points)';
+                    obj.data(data_end_pos).datainfo.dt=obj.data(data_end_pos).datainfo.t(2)-obj.data(data_end_pos).datainfo.t(1);
+                    obj.data(data_end_pos).datainfo.data_dim=[info.measure_info(meas_idx).HISTInfo.mcs_points,...
+                        1,...
+                        1,...
+                        1,...
+                        1];
+                    obj.data(data_end_pos).datatype=obj.get_datatype;
+                    obj.data(data_end_pos).datainfo.dX=1;
+                    obj.data(data_end_pos).datainfo.dY=1;
+                    obj.data(data_end_pos).datainfo.dZ=1;
+                    obj.data(data_end_pos).datainfo.dT=1;
+                    obj.data(data_end_pos).datainfo.X=linspace(1,obj.data(data_end_pos).datainfo.dX*info.measure_info(meas_idx).ncx,info.measure_info(meas_idx).page);
+                    obj.data(data_end_pos).datainfo.Y=linspace(1,obj.data(data_end_pos).datainfo.dY*1,1);
+                    obj.data(data_end_pos).datainfo.Z=linspace(1,obj.data(data_end_pos).datainfo.dZ*1,1);
+                    obj.data(data_end_pos).datainfo.T=linspace(1,obj.data(data_end_pos).datainfo.dT*info.measure_info(meas_idx).steps,info.measure_info(meas_idx).steps);
+                case 'PAGE_BLOCK'
+                    %time x scan_x x scan_y x page
+                    obj.data(data_end_pos).dataval=reshape(raw,[info.measure_info(meas_idx).adc_re,info.measure_info(meas_idx).ncx,info.measure_info(meas_idx).ncy,1,info.measure_info(meas_idx).steps]);
+                    obj.data(data_end_pos).datainfo.data_dim=[info.measure_info(meas_idx).adc_re,...
+                        info.measure_info(meas_idx).ncx,...
+                        info.measure_info(meas_idx).ncy,...
+                        1,...
+                        info.measure_info(meas_idx).steps];
+                    obj.data(data_end_pos).datatype=obj.get_datatype;
+                    obj.data(data_end_pos).datainfo.dX=1;
+                    obj.data(data_end_pos).datainfo.dY=1;
+                    obj.data(data_end_pos).datainfo.dZ=1;
+                    obj.data(data_end_pos).datainfo.dT=1;
+                    obj.data(data_end_pos).datainfo.X=linspace(1,obj.data(data_end_pos).datainfo.dX*info.measure_info(meas_idx).ncx,info.measure_info(meas_idx).ncx);
+                    obj.data(data_end_pos).datainfo.Y=linspace(1,obj.data(data_end_pos).datainfo.dY*info.measure_info(meas_idx).ncy,info.measure_info(meas_idx).ncy);
+                    obj.data(data_end_pos).datainfo.Z=linspace(1,obj.data(data_end_pos).datainfo.dZ*1,1);
+                    obj.data(data_end_pos).datainfo.T=linspace(1,obj.data(data_end_pos).datainfo.dT*info.measure_info(meas_idx).steps,info.measure_info(meas_idx).steps);
+
                 case 'IMG_BLOCK'
                     %image blocks
                     %update data info
-                    if (info.measure_info(m).image_x==0)||(info.measure_info(m).image_y==0)
+                    if (info.measure_info(meas_idx).image_x==0)||(info.measure_info(meas_idx).image_y==0)
                         %empty data
                         obj.data(data_end_pos).dataval=[];
                     else
-                        stack_size=numel(raw)/(info.measure_info(m).adc_re*info.measure_info(m).image_x*info.measure_info(m).image_y);
-                        size_check=mod(numel(raw),(info.measure_info(m).adc_re*info.measure_info(m).image_x*info.measure_info(m).image_y*info.measure_info(m).mosaic_x*info.measure_info(m).mosaic_y));
-                        obj.data(data_end_pos).datainfo.dX=1;
-                        x_scale=obj.data(data_end_pos).datainfo.dX*info.measure_info(m).image_x;
-                        obj.data(data_end_pos).datainfo.X=linspace(0,x_scale,info.measure_info(m).image_x)';
-                        obj.data(data_end_pos).datainfo.dY=1;
-                        y_scale=obj.data(data_end_pos).datainfo.dY*info.measure_info(m).image_y;
-                        obj.data(data_end_pos).datainfo.Y=linspace(0,y_scale,info.measure_info(m).image_y)';
-
-
-                        %assige data
-                        if info.measure_info(m).image_x==0 || info.measure_info(m).image_y==0
-                            %empty
-                            obj.data(data_end_pos).dataval=nan(info.measure_info(m).adc_re,info.measure_info(m).image_x,info.measure_info(m).image_y,1,1);
-                        else
-                            if size_check==0
-                                if info.measure_info.mosaic_ctrl % mosaic images need convert mosaic to Z stack
-                                    % reshape into adc_re x image_x x mosaic_x x image_y x mosaic_y dimension
-                                    obj.data(obj.current_data).dataval=reshape(raw,info.measure_info(m).adc_re,info.measure_info(m).image_x,info.measure_info(m).mosaic_x,info.measure_info(m).image_y,info.measure_info(m).mosaic_y);
-                                    % shift dim around and restack mosaic into a single z stack
-                                    obj.data(obj.current_data).dataval=(reshape(permute(obj.data(obj.current_data).dataval,[1 2 4 3 5]),[info.measure_info(m).adc_re,info.measure_info(m).image_x,info.measure_info(m).image_y,stack_size,1]));
-                                    obj.data(data_end_pos).datainfo.dZ=1;
-                                    z_scale=obj.data(data_end_pos).datainfo.dZ*stack_size;
-                                    obj.data(data_end_pos).datainfo.Z=linspace(1,z_scale,stack_size)';
-                                else
-                                    obj.data(obj.current_data).dataval=reshape(raw,info.measure_info(m).adc_re,info.measure_info(m).image_x,info.measure_info(m).image_y,stack_size,1);
-                                end
-                            else
-                                fprintf('%s\n','raw data stack size incorrect, check settings');
-                            end
+                        stack_size=numel(raw)/(info.measure_info(meas_idx).adc_re*info.measure_info(meas_idx).image_x*info.measure_info(meas_idx).image_y);
+                        if stack_size < 1
+                            stack_size = 1; % guard against rounding
                         end
-                        obj.data(obj.current_data).datainfo.data_dim=[info.measure_info(m).adc_re,...
-                            info.measure_info(m).image_x,...
-                            info.measure_info(m).image_y,...
-                            stack_size,1];
-                        obj.data(data_end_pos).datatype=obj.get_datatype;
+                        if stack_size > 1 && info.measure_info(meas_idx).mosaic_ctrl
+                            size_check = mod(numel(raw), ...
+                                info.measure_info(meas_idx).adc_re * ...
+                                info.measure_info(meas_idx).image_x * ...
+                                info.measure_info(meas_idx).image_y * ...
+                                info.measure_info(meas_idx).mosaic_x * ...
+                                info.measure_info(meas_idx).mosaic_y);
+                        else
+                            size_check = 0;
+                        end
+
+                        obj.data(data_end_pos).datainfo.dX = 1;
+                        x_scale = obj.data(data_end_pos).datainfo.dX * info.measure_info(meas_idx).image_x;
+                        obj.data(data_end_pos).datainfo.X = linspace(0, x_scale, info.measure_info(meas_idx).image_x)';
+                        obj.data(data_end_pos).datainfo.dY = 1;
+                        y_scale = obj.data(data_end_pos).datainfo.dY * info.measure_info(meas_idx).image_y;
+                        obj.data(data_end_pos).datainfo.Y = linspace(0, y_scale, info.measure_info(meas_idx).image_y)';
+
+                        if size_check == 0
+                            if info.measure_info(meas_idx).mosaic_ctrl && stack_size > 1
+                                % Mosaic imaging: tile panels → Z-stack
+                                % Data stored as adc_re × image_x × mosaic_x × image_y × mosaic_y
+                                obj.data(obj.current_data).dataval = reshape(raw, ...
+                                    info.measure_info(meas_idx).adc_re, ...
+                                    info.measure_info(meas_idx).image_x, ...
+                                    info.measure_info(meas_idx).mosaic_x, ...
+                                    info.measure_info(meas_idx).image_y, ...
+                                    info.measure_info(meas_idx).mosaic_y);
+                                % Permute to adc_re × image_x × image_y × (mosaic_x*mosaic_y) × 1
+                                obj.data(obj.current_data).dataval = reshape( ...
+                                    permute(obj.data(obj.current_data).dataval, [1 2 4 3 5]), ...
+                                    [info.measure_info(meas_idx).adc_re, ...
+                                     info.measure_info(meas_idx).image_x, ...
+                                     info.measure_info(meas_idx).image_y, ...
+                                     stack_size, 1]);
+                                obj.data(data_end_pos).datainfo.dZ = 1;
+                                z_scale = obj.data(data_end_pos).datainfo.dZ * stack_size;
+                                obj.data(data_end_pos).datainfo.Z = linspace(1, z_scale, stack_size)';
+                                obj.data(data_end_pos).datainfo.T = 1;
+                                obj.data(data_end_pos).datainfo.dT = 1;
+                            else
+                                % Non-mosaic: either single image or time-lapse stack
+                                if stack_size > 1
+                                    % Multiple time frames
+                                    obj.data(obj.current_data).dataval = reshape(raw, ...
+                                        info.measure_info(meas_idx).adc_re, ...
+                                        info.measure_info(meas_idx).image_x, ...
+                                        info.measure_info(meas_idx).image_y, ...
+                                        1, stack_size);
+                                    obj.data(data_end_pos).datainfo.dZ = 1;
+                                    obj.data(data_end_pos).datainfo.Z = 1;
+                                    obj.data(data_end_pos).datainfo.dT = 1;
+                                    obj.data(data_end_pos).datainfo.T = linspace(1, stack_size, stack_size);
+                                else
+                                    % Single image
+                                    obj.data(obj.current_data).dataval = reshape(raw, ...
+                                        info.measure_info(meas_idx).adc_re, ...
+                                        info.measure_info(meas_idx).image_x, ...
+                                        info.measure_info(meas_idx).image_y, 1, 1);
+                                    obj.data(data_end_pos).datainfo.dZ = 1;
+                                    obj.data(data_end_pos).datainfo.Z = 1;
+                                    obj.data(data_end_pos).datainfo.dT = 1;
+                                    obj.data(data_end_pos).datainfo.T = 1;
+                                end
+                            end
+                        else
+                            fprintf('%s\n','raw data stack size incorrect, check settings');
+                        end
+                        obj.data(obj.current_data).datainfo.data_dim = [info.measure_info(meas_idx).adc_re, ...
+                            info.measure_info(meas_idx).image_x, ...
+                            info.measure_info(meas_idx).image_y, ...
+                            numel(obj.data(obj.current_data).datainfo.Z), ...
+                            numel(obj.data(obj.current_data).datainfo.T)];
+                        obj.data(data_end_pos).datatype = obj.get_datatype;
                     end
+                case 'MCSTA_BLOCK'
+                    % MCS Triggered Accumulation: time-resolved MCS curve
+                    n_pts = double(info.measure_info(meas_idx).HISTInfo.mcsta_points);
+                    tpp   = double(info.measure_info(meas_idx).HISTInfo.mcsta_tpp);
+                    mt_resol_s = double(info.measure_info(meas_idx).FCSInfo.mt_resol) * 0.1e-9;
+                    if n_pts <= numel(raw)
+                        raw = raw(1:n_pts);
+                    else
+                        raw = [raw; zeros(n_pts - numel(raw), 1)];
+                    end
+                    obj.data(data_end_pos).dataval = reshape(raw, [n_pts,1,1,1,1]);
+                    time_per_point = tpp * mt_resol_s; % seconds per point
+                    obj.data(data_end_pos).datainfo.t  = (0:n_pts-1)' * time_per_point;
+                    obj.data(data_end_pos).datainfo.dt = time_per_point;
+                    obj.data(data_end_pos).datainfo.data_dim = [n_pts,1,1,1,1];
+                    obj.data(data_end_pos).datatype = obj.get_datatype;
+                    obj.data(data_end_pos).datainfo.dX = 1;
+                    obj.data(data_end_pos).datainfo.dY = 1;
+                    obj.data(data_end_pos).datainfo.dZ = 1;
+                    obj.data(data_end_pos).datainfo.dT = 1;
+                    obj.data(data_end_pos).datainfo.X  = 1;
+                    obj.data(data_end_pos).datainfo.Y  = 1;
+                    obj.data(data_end_pos).datainfo.Z  = 1;
+                    obj.data(data_end_pos).datainfo.T  = 1;
+
+                case 'IMG_MCS_BLOCK'
+                    % FIFO image combined with MCS histogram
+                    % Layout: adc_re × image_x × image_y (same as IMG_BLOCK but MCS intensity)
+                    nx = info.measure_info(meas_idx).image_x;
+                    ny = info.measure_info(meas_idx).image_y;
+                    if nx == 0 || ny == 0
+                        obj.data(data_end_pos).dataval = [];
+                    else
+                        ntc = info.measure_info(meas_idx).adc_re;
+                        expected = ntc * nx * ny;
+                        if numel(raw) >= expected
+                            obj.data(data_end_pos).dataval = reshape(raw(1:expected), [ntc, nx, ny, 1, 1]);
+                        else
+                            padded = [raw; zeros(expected - numel(raw), 1)];
+                            obj.data(data_end_pos).dataval = reshape(padded, [ntc, nx, ny, 1, 1]);
+                        end
+                        obj.data(data_end_pos).datainfo.data_dim = [ntc, nx, ny, 1, 1];
+                        obj.data(data_end_pos).datatype = obj.get_datatype;
+                        obj.data(data_end_pos).datainfo.dX = 1;
+                        obj.data(data_end_pos).datainfo.dY = 1;
+                        obj.data(data_end_pos).datainfo.dZ = 1;
+                        obj.data(data_end_pos).datainfo.dT = 1;
+                        obj.data(data_end_pos).datainfo.X  = linspace(0, nx, nx)';
+                        obj.data(data_end_pos).datainfo.Y  = linspace(0, ny, ny)';
+                        obj.data(data_end_pos).datainfo.Z  = 1;
+                        obj.data(data_end_pos).datainfo.T  = 1;
+                    end
+
+                case 'MOM_BLOCK'
+                    % Moments mode data — store raw; moments analysis done externally
+                    obj.data(data_end_pos).dataval = raw;
+                    obj.data(data_end_pos).datainfo.data_dim = [numel(raw),1,1,1,1];
+                    obj.data(data_end_pos).datatype = obj.get_datatype;
+                    obj.data(data_end_pos).datainfo.dX = 1;
+                    obj.data(data_end_pos).datainfo.dY = 1;
+                    obj.data(data_end_pos).datainfo.dZ = 1;
+                    obj.data(data_end_pos).datainfo.dT = 1;
+                    obj.data(data_end_pos).datainfo.X  = 1;
+                    obj.data(data_end_pos).datainfo.Y  = 1;
+                    obj.data(data_end_pos).datainfo.Z  = 1;
+                    obj.data(data_end_pos).datainfo.T  = 1;
+
                 otherwise
                     obj.data(data_end_pos).dataval=raw;
             end

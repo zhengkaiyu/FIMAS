@@ -132,7 +132,7 @@ classdef (ConstructOnLoad = true) fimdata_handle < handle
                 obj.DATA_SIZE_LIMIT = val.PhysicalMemory.Available/2;
             end
             %initialise one template data
-            obj.data = struct(...
+            obj.data = struct('dataid',0,...    % dataitem id/idx
                 'dataname','template',...       % default name template
                 'metainfo',[],...               % file meta information specify during loading
                 'datatype',obj.DATA_TYPE{1},... % assign during loading
@@ -152,27 +152,37 @@ classdef (ConstructOnLoad = true) fimdata_handle < handle
         % -------------------
         % open saved binary data
         [ status, message ] = data_open( obj );
+
         % save data into binary format
         [ status, message ] = data_save( obj );
+        
         % auto import multiple data files
         [ status, message ] = data_import( obj, varargin );
-        %export selected data
+        
+        % export selected data
         [ status, message ] = data_export( obj, data_idx, filename );
-        %add new calculated data
+        
+        % add new calculated data
         [ status, message ] = data_add( obj, name, val, selected );
-        %remove imported data
+        
+        % remove imported data
         [ status, message ] = data_delete( obj, data_idx );
         %-----------
         
         %-----------
-        %data info display and modify
+        % data info display and modify
         %-----------
-        %select data to display
+        % select data to display
         [ status, message ] = data_select( obj, data_idx );
         
-        [ status, message ] = display_metainfo( obj, data_idx, to_sort, output_handle ); %display aux info associated with data
-        [ status, message ] = display_datainfo( obj, data_idx, output_handle ); %display data info needed for analysis
-        [ status, message ] = edit_datainfo( obj, data_idx, fieldname, newval ); %input/edit data info if needed
+        % display aux info associated with data
+        [ status, message ] = display_metainfo( obj, data_idx, to_sort, output_handle );
+
+        % display data info needed for analysis
+        [ status, message ] = display_datainfo( obj, data_idx, output_handle );
+
+        % input/edit data info if needed
+        [ status, message ] = edit_datainfo( obj, data_idx, fieldname, newval );
         %-----------
         
         %-----------
@@ -212,6 +222,7 @@ classdef (ConstructOnLoad = true) fimdata_handle < handle
         
         %load bh sdt binary files (image/trace)
         [ status, message ] = load_bh_sdt_file( obj, filename );
+        info = read_bh_setup_info( fid, setup_offset, setup_length );
         %load bh spc binary files (photon record)
         [ status, message ] = load_bh_spc_file( obj, filename, autoload);
         %load picoquant ptu binary files (photon record)

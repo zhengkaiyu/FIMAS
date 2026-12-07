@@ -1,6 +1,17 @@
 function [ status, message ] = load_bh_spc_file( obj, filename, autoload )
-%LOAD_SPEC_FILE Import Becker and Hickl spc data file from SPC-830 module
-%  FIFO Data Files (SPC-130, SPC-140, SPC-150, SPC-830, SPC-131 )
+%LOAD_BH_SPC_FILE Import Becker and Hickl .spc FIFO data file
+%  Supports all four hardware FIFO formats:
+%    STD32   - SPC-13x/14x/15x/83x/93x and all modern SPC modules (default)
+%    SPC6_32 - SPC-600/630 with 8-bit ADC (32-bit records)
+%    SPC6_48 - SPC-600/630 with 12-bit ADC (48-bit / 6-byte records)
+%    DPC230  - DPC-230 with 54-bit absolute timestamps
+%
+%  Multi-overflow records are now correctly decoded: when both INVALID and
+%  MTOV bits are set simultaneously the lower 28 bits carry the overflow
+%  count (which can be >> 1), giving accurate long-acquisition macro times.
+%
+%  Format is auto-detected from the accompanying .set file module ID.
+%  SP_FIFO_TYP in the setup section overrides the module-derived format.
 
 % -------------------------------------------------------------
 % File Reader Constants, see ./lib/SPC_data_file_structure.h
@@ -117,16 +128,54 @@ try
                 info.file_header.(f_name{n})=fread(set_fid,1,BH_File_Header_format{n});
             end
             %check module identification
-            switch dec2hex(bitshift(info.file_header.revision,-4))
-                case '20'%SPC130
-                    info.hwmodule='SPC130';
-                case '28'%SPC150
-                    info.hwmodule='SPC150';
-                case '25'%SPC830
-                    info.hwmodule='SPC830';
-                otherwise
-                    error_msg='!unknown hardware module type!';
-                    fprintf('%s\n',error_msg);
+            % Full BH module ID table (bits[11:4] of revision field)
+            BH_MODULE_ID_TABLE={...
+                32,'SPC-130',  'STD32';...  % 0x20
+                33,'SPC-600',  'SPC6_32';...% 0x21 (8-bit ADC, 32-bit record)
+                34,'SPC-630',  'SPC6_32';...% 0x22 (8-bit ADC, 32-bit record, 48-bit also possible)
+                35,'SPC-700',  'STD32';...  % 0x23
+                36,'SPC-730',  'STD32';...  % 0x24
+                37,'SPC-830',  'STD32';...  % 0x25
+                38,'SPC-140',  'STD32';...  % 0x26
+                39,'SPC-930',  'STD32';...  % 0x27
+                40,'SPC-150',  'STD32';...  % 0x28
+                41,'DPC-230',  'DPC230';... % 0x29
+                42,'SPC-130EM','STD32';...  % 0x2a
+                43,'SPC-160',  'STD32';...  % 0x2b
+                46,'SPC-150N', 'STD32';...  % 0x2e
+                128,'SPC-150NX','STD32';... % 0x80
+                129,'SPC-160X','STD32';...  % 0x81
+                130,'SPC-160PCIE','STD32';...% 0x82
+                131,'SPC-130EMN','STD32';...% 0x83
+                132,'SPC-180N','STD32';...  % 0x84
+                133,'SPC-180NX','STD32';... % 0x85
+                134,'SPC-180NXX','STD32';...% 0x86
+                135,'SPC-180N-USB','STD32';...% 0x87
+                136,'SPC-130IN','STD32';... % 0x88
+                137,'SPC-130INX','STD32';...% 0x89
+                138,'SPC-130INXX','STD32';...% 0x8a
+                139,'SPC-QC-104','STD32';...% 0x8b
+                140,'SPC-QC-004','STD32'};  % 0x8c
+            mod_id = bitshift(bitand(info.file_header.revision, hex2dec('FF0')), -4);
+            mod_row = find(cell2mat(BH_MODULE_ID_TABLE(:,1)) == mod_id);
+            if isempty(mod_row)
+                info.hwmodule = sprintf('UNKNOWN(0x%02X)', mod_id);
+                spc_format = 'STD32'; % safe default
+                fprintf('Unknown hardware module ID 0x%02X, defaulting to STD32 format\n', mod_id);
+            else
+                info.hwmodule = BH_MODULE_ID_TABLE{mod_row, 2};
+                spc_format    = BH_MODULE_ID_TABLE{mod_row, 3};
+            end
+            fprintf('Module: %s  |  FIFO format: %s\n', info.hwmodule, spc_format);
+            % SPC-600/630 can also use 48-bit records depending on firmware/setting
+            % Check SP_FIFO_TYP from setup: 0=STD32, 1=SPC6_32, 2=SPC6_48
+            if isfield(info,'setup_info') && isfield(info.setup_info,'SP_FIFO_TYP')
+                switch info.setup_info.SP_FIFO_TYP
+                    case 0,  spc_format = 'STD32';
+                    case 1,  spc_format = 'SPC6_32';
+                    case 2,  spc_format = 'SPC6_48';
+                end
+                fprintf('SP_FIFO_TYP override -> format: %s\n', spc_format);
             end
             %check file header is valid
             switch dec2hex(info.file_header.header_valid)
@@ -224,6 +273,8 @@ try
             % get image size from info data
             pixel_per_line=256;
             line_per_frame=256;
+            % default to STD32 when no .set file found
+            spc_format = 'STD32';
         end
         clear buffer temp;
         %===================================
@@ -232,65 +283,276 @@ try
         fseek(data_fid,0,'eof');
         eof_marker=ftell(data_fid);
         fseek(data_fid,0,'bof');
-        % get number of records
-        info.NumberOfRecords=eof_marker/4;%4byte data size
-        
-        %first byte
-        data = fread(data_fid, info.NumberOfRecords, cat(2,BIN_DATA_FORMAT,'=>uint32'));
-        fclose(data_fid);
-        %=================================================================
-        %
-        % info.setup_info.SP_IMG_RX   %route x (2 means 2detectors)
-        % info.setup_info.SP_ADC_RE  %adc number
-        % info.setup_info.SP_TAC_TC %adc time per channel
-        % info.setup_info.SP_IMG_X   %X PIXEL NUMBER
-        % info.setup_info.SP_IMG_Y   %Y PIXEL NUMBER
-        % info.setup_info.COL_T     %collection time
-        
-        % 1st byte is data block info
-        routing_bit_num=bitand(data(1),RB_NO32)/2^27;
-        macroclk_unit=double(bitand(data(1),MT_CLK32))*0.1*1e-9;%ns ,in unit of 0.1ns, converts to ns
-        %0x1000 * 50e-9, macro time overflow (12bit) with internal macro time clock
-        OV_TIME32=macroclk_unit*2^12;%MACRO TIME OVER FLOW OF 12BIT ADC WITH 50ns INTERVAL
-        marker_file=bitand(data(1),M_FILE32)/2^25;%check for marker file, if so we have p/l/f clock
-        ismarker=uint32(hex2dec('10000000'));
-        data(1)=INVALID_MTOV32;% ignore first byte
-        %%
-        % --- get data channels ---
-        %channel=uint8(bitand(data,ROUT32)/2^12);
-        %multi_overflow = logical((bitand(data,INVALID_MTOV32)/2^28)==12); %invalid+macro_overflow
-        %multi_overflow_idx=find(multi_overflow);%find multiple overflow index
-        %multi_overflow=double(multi_overflow);%change to double for calculation
-        %macro_ov_cnt = double(bitand(data(multi_overflow_idx),OV_CNT));%multiple overflow count
-        %multi_overflow(multi_overflow_idx)=multi_overflow(multi_overflow_idx).*macro_ov_cnt;%get correct overflow
-        macro_overflow = logical(bitand(data,MTOV32)/2^30); %normal overflow event index
-        
-        % --- calculate global time ---
-        gtime_step = OV_TIME32;      %gtime step
-        % normal overflow + multiple overflow + recorded time
-        %gtime=(cumsum(double(macro_overflow))+cumsum(multi_overflow)).*gtime_step+double(bitand(data,MT32))*macroclk_unit;
-        gtime=(cumsum(double(macro_overflow))).*gtime_step+double(bitand(data,MT32))*macroclk_unit;%multiple over flow seem to screw up the gT
-        clear multi_overflow overflowmk macro_overflow macro_ov_cnt multi_overflow_idx;
-        
-        % --- calculate delaytime ---
-        %fix time step to 256 neareast
-        dtime_bin = ceil(n_dtime_step/256);
-        t = dtime_start:dtime_step:dtime_stop;%get delay time scale
-        % get delaytime from data
-        dtime = (4095-double(bitand(data,ADC32)/2^16))*dtime_max/4096;%calculate real delaytime
-        
-        % --- find actual photon data ---
-        invalid_data = logical(bitand(data,INVALID32)/2^31); %valid delay time indices
-        
-        % --- image parameters info ---
-        if marker_file==1
-            marker_pixel=logical((bitand(data,P_MARK32)-MARKER_FRAME)/2^12);        %pixel marker
-            marker_line=logical((bitand(data,L_MARK32)-MARKER_FRAME)/2^13);         %line marker
-            marker_frame=logical((bitand(data,F_MARK32)-MARKER_FRAME)/2^14);        %frame marker
-            marker_hw=logical((bitand(data,HW_MARK32)-MARKER_FRAME)/2^15);          %hardware marker
+
+        % ---------------------------------------------------------------
+        % Dispatch to format-specific FIFO parser
+        % ---------------------------------------------------------------
+        switch spc_format
+            % -----------------------------------------------------------
+            case 'STD32'
+            % SPC-13x/14x/15x/83x/93x and most modern modules
+            % Record layout (32-bit):
+            %   bit31 = INVALID, bit30 = MTOV, bit29 = GAP
+            %   bits[27:16] = ADC[11:0], bits[15:12] = ROUT[3:0]
+            %   bits[11:0]  = MT[11:0]
+            %   Special: INVALID=1, MTOV=1, INVALID=0 -> multi-overflow,
+            %            count in bits[27:0]
+            % -----------------------------------------------------------
+            info.NumberOfRecords = eof_marker / 4;
+            data = fread(data_fid, info.NumberOfRecords, 'uint32=>uint32');
+            fclose(data_fid);
+
+            % --- decode first record (file header word) ---
+            routing_bit_num = double(bitand(data(1), RB_NO32)) / 2^27;
+            macroclk_unit   = double(bitand(data(1), MT_CLK32)) * 0.1e-9; % seconds
+            marker_file     = double(bitand(data(1), M_FILE32)) / 2^25;
+            data(1) = INVALID_MTOV32; % neutralise header word
+
+            OV_TIME32 = macroclk_unit * 2^12; % 12-bit MT overflow period
+
+            % --- classify every record ---
+            is_invalid = logical(bitand(data, INVALID32)); % bit31
+            is_mtov    = logical(bitand(data, MTOV32));    % bit30
+            is_gap     = logical(bitand(data, OVRUN32));   % bit29
+
+            % Multi-overflow: INVALID=1 AND MTOV=1 simultaneously
+            % The lower 28 bits carry the overflow count (can be > 1).
+            % Single overflow: INVALID=0 AND MTOV=1 -> add exactly 1.
+            is_multi_ov  = is_invalid & is_mtov;   % combined flag record
+            is_single_ov = (~is_invalid) & is_mtov; % normal single-OV record
+
+            % Build cumulative overflow counter (scalar walk, vectorised)
+            ov_increment            = zeros(numel(data), 1, 'double');
+            ov_increment(is_single_ov) = 1;
+            multi_ov_idx            = find(is_multi_ov);
+            ov_increment(multi_ov_idx) = double(bitand(data(multi_ov_idx), OV_CNT));
+            cumulative_ov           = cumsum(ov_increment);
+
+            % --- global (macro) time ---
+            gtime = cumulative_ov * OV_TIME32 + ...
+                    double(bitand(data, MT32)) * macroclk_unit;
+
+            % --- delay (micro) time ---
+            dtime_bin = ceil(n_dtime_step / 256);
+            t = dtime_start : dtime_step : dtime_stop;
+            dtime = (4095 - double(bitand(data, ADC32)) / 2^16) * dtime_max / 4096;
+
+            % --- photon validity (INVALID=0, not an overflow/marker record) ---
+            invalid_data = is_invalid | is_mtov; % overflow records are not photons
+
+            % --- markers ---
+            if marker_file == 1
+                % Marker records: INVALID=1, bit28=1 (0x90000000 base)
+                % Marker type encoded in ROUT bits [15:12]
+                is_marker    = is_invalid & logical(bitand(data, uint32(hex2dec('10000000'))));
+                marker_pixel = is_marker & logical(bitand(data, uint32(hex2dec('1000')))); % ROUT bit12
+                marker_line  = is_marker & logical(bitand(data, uint32(hex2dec('2000')))); % ROUT bit13
+                marker_frame = is_marker & logical(bitand(data, uint32(hex2dec('4000')))); % ROUT bit14
+                marker_hw    = is_marker & logical(bitand(data, uint32(hex2dec('8000')))); % ROUT bit15
+                invalid_data = invalid_data | is_marker; % markers are not photons either
+            end
+            clear data ov_increment cumulative_ov is_invalid is_mtov is_gap is_single_ov is_multi_ov;
+
+            % -----------------------------------------------------------
+            case 'SPC6_32'
+            % SPC-600/630 32-bit record (8-bit ADC):
+            %   bit31 = INVALID, bit30 = MTOV, bit29 = GAP
+            %   bits[26:24] = ROUT[2:0], bits[24:8] = MT[16:0], bits[7:0] = ADC[7:0]
+            %   Multi-overflow: INVALID=1, MTOV=1, count in bits[27:0]
+            % -----------------------------------------------------------
+            ADC_SPC6  = uint32(hex2dec('FF'));        % bits[7:0]
+            MT_SPC6   = uint32(hex2dec('1FFFF00'));   % bits[24:8]  -> shift right 8
+            ROUT_SPC6 = uint32(hex2dec('7000000'));   % bits[26:24] -> shift right 24
+            OV_PERIOD_SPC6 = 2^17; % 17-bit macro time
+
+            info.NumberOfRecords = eof_marker / 4;
+            data = fread(data_fid, info.NumberOfRecords, 'uint32=>uint32');
+            fclose(data_fid);
+
+            % First record = file header
+            routing_bit_num = double(bitand(data(1), RB_NO32)) / 2^27;
+            macroclk_unit   = double(bitand(data(1), MT_CLK32)) * 0.1e-9;
+            marker_file     = double(bitand(data(1), M_FILE32)) / 2^25;
+            data(1) = INVALID_MTOV32;
+
+            macroclk_unit_eff = macroclk_unit; % same clock, wider MT field
+            OV_TIME_SPC6 = macroclk_unit_eff * OV_PERIOD_SPC6;
+
+            is_invalid  = logical(bitand(data, INVALID32));
+            is_mtov     = logical(bitand(data, MTOV32));
+            is_multi_ov = is_invalid & is_mtov;
+            is_single_ov= (~is_invalid) & is_mtov;
+
+            ov_increment = zeros(numel(data), 1, 'double');
+            ov_increment(is_single_ov) = 1;
+            multi_ov_idx = find(is_multi_ov);
+            ov_increment(multi_ov_idx) = double(bitand(data(multi_ov_idx), OV_CNT));
+            cumulative_ov = cumsum(ov_increment);
+
+            mt_vals = double(bitand(data, MT_SPC6)) / 2^8; % shift right 8
+            gtime   = cumulative_ov * OV_TIME_SPC6 + mt_vals * macroclk_unit_eff;
+
+            dtime_bin   = 1; % 8-bit ADC, no binning needed
+            n_dtime_step= 256;
+            dtime_max   = info.setup_info.SP_TAC_R / info.setup_info.SP_TAC_G;
+            dtime_step  = dtime_max / 256;
+            dtime_start = dtime_step; dtime_stop = dtime_max;
+            t           = dtime_start : dtime_step : dtime_stop;
+            dtime       = (255 - double(bitand(data, ADC_SPC6))) * dtime_max / 256;
+
+            invalid_data = is_invalid | is_mtov;
+            if marker_file == 1
+                is_marker    = is_invalid & logical(bitand(data, uint32(hex2dec('10000000'))));
+                marker_pixel = is_marker & logical(bitand(data, uint32(hex2dec('1000'))));
+                marker_line  = is_marker & logical(bitand(data, uint32(hex2dec('2000'))));
+                marker_frame = is_marker & logical(bitand(data, uint32(hex2dec('4000'))));
+                marker_hw    = is_marker & logical(bitand(data, uint32(hex2dec('8000'))));
+                invalid_data = invalid_data | is_marker;
+            end
+            clear data ov_increment cumulative_ov is_invalid is_mtov is_single_ov is_multi_ov mt_vals;
+
+            % -----------------------------------------------------------
+            case 'SPC6_48'
+            % SPC-600/630 48-bit record (12-bit ADC):
+            %   6 bytes per record:
+            %   Byte0 [7:4]=ADC[11:8]  Byte0[3:0]=ADC[7:4]
+            %   Byte1 [7:4]=ADC[3:0]   Byte1[3:0]=ROUT[7:4]
+            %   Byte2 = MT[7:0]
+            %   Byte3 [7]=INVALID [6]=MTOV [5]=GAP  Byte3[3:0]=ROUT[3:0]
+            %   Byte4 = MT[15:8]
+            %   Byte5 = MT[23:16]
+            % -----------------------------------------------------------
+            n_bytes = eof_marker;
+            if mod(n_bytes, 6) ~= 0
+                warning('SPC6_48: file size not a multiple of 6, truncating');
+                n_bytes = n_bytes - mod(n_bytes, 6);
+            end
+            info.NumberOfRecords = n_bytes / 6;
+            raw_bytes = fread(data_fid, n_bytes, 'uint8=>uint8');
+            fclose(data_fid);
+
+            % Reshape to N x 6 matrix
+            raw_bytes = reshape(raw_bytes, 6, info.NumberOfRecords)'; % Nx6
+
+            adc_vals  = uint16(raw_bytes(:,1)) * 16 + uint16(bitshift(raw_bytes(:,2), -4));
+            rout_vals = uint8(bitand(raw_bytes(:,2), uint8(15))) * 16 + uint8(bitand(raw_bytes(:,4), uint8(15)));
+            mt_vals   = uint32(raw_bytes(:,3)) + uint32(raw_bytes(:,5))*256 + uint32(raw_bytes(:,6))*65536;
+            ctrl_byte = raw_bytes(:,4);
+            is_invalid= logical(bitand(ctrl_byte, uint8(128)));
+            is_mtov   = logical(bitand(ctrl_byte, uint8(64)));
+            is_gap    = logical(bitand(ctrl_byte, uint8(32)));
+
+            % First record: interpret as header-compatible info
+            % (SPC6_48 files may not have the same 1st-record header; use setup values)
+            routing_bit_num = present_channel;
+            macroclk_unit   = dtime_step; % best estimate from setup
+            if isfield(info.setup_info,'SP_MACRO_TIME_CLK')
+                macroclk_unit = info.setup_info.SP_MACRO_TIME_CLK * 1e-9;
+            end
+            marker_file = 0; % markers are not standard in SPC6_48 mode
+
+            OV_PERIOD_SPC648 = 2^24;
+            OV_TIME_SPC648   = macroclk_unit * OV_PERIOD_SPC648;
+
+            % Nullify first record
+            is_invalid(1) = true; is_mtov(1) = true;
+
+            is_multi_ov  = is_invalid & is_mtov;
+            is_single_ov = (~is_invalid) & is_mtov;
+
+            ov_increment = zeros(info.NumberOfRecords, 1, 'double');
+            ov_increment(is_single_ov) = 1;
+            % No multi-overflow count field in SPC6_48 header; treat as 1
+            ov_increment(is_multi_ov)  = 1;
+            cumulative_ov = cumsum(ov_increment);
+
+            gtime = cumulative_ov * OV_TIME_SPC648 + double(mt_vals) * macroclk_unit;
+
+            dtime_max_48 = info.setup_info.SP_TAC_R / info.setup_info.SP_TAC_G;
+            dtime_bin    = 1;
+            n_dtime_step = 4096; % 12-bit ADC
+            dtime_step   = dtime_max_48 / 4096;
+            dtime_start  = dtime_step; dtime_stop = dtime_max_48;
+            t    = dtime_start : dtime_step : dtime_stop;
+            dtime= (4095 - double(adc_vals)) * dtime_max_48 / 4096;
+
+            invalid_data = is_invalid | is_mtov;
+            clear raw_bytes adc_vals rout_vals mt_vals ctrl_byte ov_increment cumulative_ov ...
+                  is_invalid is_mtov is_gap is_single_ov is_multi_ov;
+
+            % -----------------------------------------------------------
+            case 'DPC230'
+            % DPC-230: 32-bit records with 3 types (bits[31:30]):
+            %   00 = Photon event  : bits[29:24]=channel, bits[23:0]=TS_low (lower 24 bits of 54-bit timestamp)
+            %   01 = Time overflow : bits[29:0] = TS_high (upper 30 bits, left-shifted 24)
+            %   11 = Descriptor    : bits[27:0] = TPB (time per bin, in femtoseconds)
+            % -----------------------------------------------------------
+            info.NumberOfRecords = eof_marker / 4;
+            data = fread(data_fid, info.NumberOfRecords, 'uint32=>uint32');
+            fclose(data_fid);
+
+            marker_file     = 0;
+            routing_bit_num = present_channel;
+
+            % Extract record type
+            rec_type = bitshift(data, -30); % 0,1,2,3
+
+            % Time Per Bin (femtoseconds) from descriptor record
+            desc_idx = find(rec_type == 3, 1, 'first');
+            if ~isempty(desc_idx)
+                tpb_fs  = double(bitand(data(desc_idx), uint32(hex2dec('0FFFFFFF'))));
+            else
+                tpb_fs = 50000; % default 50 ps = 50000 fs for DPC-230
+            end
+            tpb_s = tpb_fs * 1e-15; % seconds per bin
+
+            % Reconstruct 54-bit absolute timestamps
+            % TIME records (type=01) carry TS[53:24]; photon records carry TS[23:0]
+            ts_high = uint64(0);
+            n_rec   = numel(data);
+            gtime   = zeros(n_rec, 1, 'double');
+            dtime   = zeros(n_rec, 1, 'double');
+            invalid_data = true(n_rec, 1);
+
+            for k = 1:n_rec
+                rt = rec_type(k);
+                if rt == 1
+                    % TIME record: upper 30 bits shifted left by 24
+                    ts_high = uint64(bitand(data(k), uint32(hex2dec('3FFFFFFF')))) * uint64(2^24);
+                elseif rt == 0
+                    % Photon event
+                    ts_low        = uint64(bitand(data(k), uint32(hex2dec('00FFFFFF'))));
+                    abs_ts        = double(ts_high + ts_low);
+                    gtime(k)      = abs_ts * tpb_s;
+                    invalid_data(k) = false;
+                    % DPC-230 has no separate micro-time; use channel as proxy
+                    dtime(k)      = 0;
+                end
+                % type=3 (descriptor) and type=2 are not photons
+            end
+            clear data rec_type;
+
+            % DPC-230: no meaningful micro-time axis; create a dummy 1-bin axis
+            dtime_bin    = 1;
+            n_dtime_step = 1;
+            dtime_step   = 1;
+            dtime_start  = 0; dtime_stop = 1;
+            t            = [0, 1];
+            macroclk_unit = tpb_s;
+            OV_TIME32     = tpb_s * 2^24;
+
+            otherwise
+                error('load_bh_spc_file: unknown SPC format: %s', spc_format);
+        end % switch spc_format
+
+        % --- image parameters: parse markers into position arrays ---
+        if exist('marker_file','var') && marker_file == 1
+            pixel_pos   = find(marker_pixel);
+            line_pos    = find(marker_line);
+            frame_pos   = find(marker_frame);
+            hwmarker_pos= find(marker_hw);
+            clear marker_frame marker_line marker_pixel marker_hw;
         end
-        % remove data to save space
-        clear data;
         if isempty(autoload)
             % ask if want auto load
             button=questdlg(sprintf('Loading %s by: ?',filename),'Loading procedure','manual','auto','auto');
@@ -310,9 +572,8 @@ try
         end
         
         dsformat='spc';
-        if marker_file==1
-            %imaging frame signals
-            pixel_pos=find(marker_pixel==1);  % pixel stop mark
+        if exist('marker_file','var') && marker_file==1 && exist('pixel_pos','var')
+            %imaging frame signals (pixel_pos already set in format parser above)
             if isempty(pixel_pos)
                 % cannot find any pixel clock data
                 forcemanualinput=true;
@@ -320,10 +581,8 @@ try
                 error_msg='!no pixel clock data!';
                 fprintf('%s\n',error_msg);
             else
-                line_pos=find(marker_line==1);    % line stop mark
-                frame_pos=find(marker_frame==1);  % frame stop mark
-                hwmarker_pos=find(marker_hw==1);  % hardware mark
-                clear marker_frame marker_line marker_pixel marker_hw;
+                line_pos=line_pos;    % line stop mark - set by format parser above
+                frame_pos=frame_pos;  % frame stop mark - set by format parser above
                 % --- start getting data into clock data format ---
                 framenum=numel(frame_pos);
                 if framenum==0

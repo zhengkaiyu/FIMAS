@@ -1,6 +1,8 @@
 function [ status, message ] = op_rt( data_handle, option, varargin )
-%OP_RT calculate rotational anisotropy r(t) from parallel and perpendicular
-%polarised intensity data
+%   OP_RT calculate rotational anisotropy r(t) from parallel and perpendicular
+%   polarised intensity data.
+%   Fitting to be done in global fitting way for I_total=I_p+I_s
+%   I_p (parallel) and I_s (perpendicular) separately
 %
 %=======================================
 %options     values    explanation
@@ -13,7 +15,12 @@ parameters=struct('note','',...
     'op_func','@dF_Ffunc',...
     'op_arg','',...
     'background',[],...
-    'T_baseline',[]);
+    't_baseline',[],...
+    't_Gfactor',[],...
+    'FIR_idx',[],...
+    'Channel_shift',[],...
+    'high_NA','true',...
+    't_fit',[]);
 
 status=false;message='';
 try
@@ -33,7 +40,7 @@ try
             end
         end
     end
-    
+
     switch option
         case 'add_data'
             for current_data=data_idx
@@ -49,7 +56,7 @@ try
                                 % T (00001) / XT (01001) / XYT (01101) / XYZT (01111)
                                 parent_data=current_data;
                                 % add new data
-                                data_handle.data_add(cat(2,'op_Arithmatic|',data_handle.data(current_data).dataname),[],[]);
+                                data_handle.data_add(cat(2,'op_rt|',data_handle.data(current_data).dataname),[],[]);
                                 % get new data index
                                 new_data=data_handle.current_data;
                                 % copy over datainfo
@@ -90,9 +97,9 @@ try
                         val=num2str(val);
                         data_handle.data(current_data).datainfo.op_arg=val;
                     case 'T_baseline'
-                        
+
                     case 'background'
-                        
+
                     otherwise
                         message=sprintf('%sUnauthorised to change %s\n',message,parameters);
                         status=false;
@@ -109,29 +116,33 @@ try
             %evalc(cat(2,'data_handle.data(current_data).dataval = op(data_handle.data(parent_data).dataval,));
             %{
             
-               I_para_2D=squeeze(sum(I_para_3D,1));
-    I_perp_2D=squeeze(sum(I_perp_3D,1));
-    I_tot_2D=I_para_2D+2*I_perp_2D;
-    r_2D=(I_para_2D-I_perp_2D)./I_tot_2D;
-            
-            I_para_1D=sum(sum(I_para_3D,3),2)/(Infos.Px*Infos.Py);
-I_perp_1D=sum(sum(I_perp_3D,3),2)/(Infos.Px*Infos.Py);
+I_p_2D=
+I_s_2D=
+I_t_2D=I_p_2D+2*I_s_2D;
+
+I_p_1D
+I_s_1D
+I_t_1D
+
 %=========G_factor Section===========
-G_head=find(t>=Infos.t_Gstart,1,'first');
-G_tail=find(t<=Infos.t_Gend,1,'last');
+G_head=find(t>=t_GFactor(1),1,'first');
+G_tail=find(t<=t_GFactor(2),1,'last');
 G_curve=I_para_1D./I_perp_1D;
 G_curve=G_curve(G_head:G_tail);
 %==clear invalid===
 idx=find(isnan(G_curve));G_curve(idx)=[];
 idx=find(isinf(G_curve));G_curve(idx)=[];
 idx=find(G_curve==0);G_curve(idx)=[];
-%==================
+
 G=median(G_curve);
+%==================
+
 I_perp_1D=I_perp_1D*G;%I_perp_3D=I_perp_3D.*G_map;%modify G factor
+
 %I_tot and steady state anisotropy=
-I_tot_1D=I_para_1D+2*I_perp_1D;
-D_1D=(I_para_1D-I_perp_1D);
-r_1D=D_1D./I_tot_1D;
+I_t_1D=I_p_1D+2*I_s_1D;
+D_1D=(I_p_1D-I_s_1D);
+r_1D=D_1D./I_t_1D;
 %===============re-calculate======================
 G_3D=median(I_para_3D(G_head:G_tail,:,:),1)./median(I_perp_3D(G_head:G_tail,:,:),1);
 G_map=repmat(G_3D,[Infos.Pt 1 1]);
@@ -187,13 +198,13 @@ r02_2D=squeeze(r_fit_2D(1,:,:));
             data_handle.data(current_data).dataval=op(data_handle.data(parent_data).dataval,...
                 1,2,T_baseline,Fluo_bg,Ref_bg);
             data_handle.data(current_data).datainfo.T=data_handle.data(parent_data).datainfo.T;
-            
+
             data_handle.data(current_data).datainfo.data_dim=size(data_handle.data(current_data).dataval);
             data_handle.data(current_data).datatype=data_handle.get_datatype(current_data);
             data_handle.data(current_data).datainfo.data_dim=size(data_handle.data(current_data).dataval);
             data_handle.data(current_data).datainfo.dt=1;
             data_handle.data(current_data).datainfo.t=0;
-            
+
             %{
         data_handle.data(current_data).dataval=op(data_handle.data(data_handle.data(current_data).datainfo.input_list(1)).dataval);
         data_handle.data(current_data).datainfo.T=data_handle.data(data_handle.data(current_data).datainfo.input_list(1)).datainfo.T;
@@ -202,7 +213,7 @@ r02_2D=squeeze(r_fit_2D(1,:,:));
             message=sprintf('%s calculated on %s\n',data_handle.data(current_data).datainfo.op_func,data_handle.data(current_data).dataname);
             status=true;
         otherwise
-            
+
     end
 catch exception
     message=exception.message;
@@ -224,7 +235,7 @@ end
         coeff=coeff*1.5;coeff(2:3,2)=-2*coeff(2:3,2)/coeff(1,2);
         estimates(2:3)=estimates(2:3)-estimates(1);
         estimates = horzcat(estimates,coeff(1:3,2)');
-        
+
         function res=model1(p,t,y)
             X=exp(-t*p(1:3));X=ifft(fft_FIR.*fft(X,m,1),m,1);;
             coeff = X\y;
@@ -250,17 +261,6 @@ end
         end
         residue=expfitfun(estimates,data(:,1),data(:,2));
         estimates = horzcat(coeff,estimates');
+
         
-        function res = expfitfun(lambda,t,y)
-            X = zeros(m,n);
-            for k = 1:n
-                X(:,k) = exp(-lambda(k)*t);
-            end
-            X=ifft(fft_FIR.*fft(X,m,1),m,1);
-            coeff = X\y;
-            coeff=coeff.*(coeff>=0);%constraint
-            z = X*coeff;
-            res=(sum((z(meas_head:meas_tail)-y(meas_head:meas_tail)).^2));
-            %res=sum(((z(meas_head:meas_tail).^2).*(y(meas_head:meas_tail)-z(meas_head:meas_tail))).^2);
-        end
     end

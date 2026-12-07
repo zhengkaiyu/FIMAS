@@ -4,7 +4,7 @@ function [ status, message ] = op_PSLocalisation( data_handle, option, varargin 
 %   1. Details here
 %
 %---Batch process----------------------------------------------------------
-%   Parameter=struct('selected_data','1','parameter_space','Cx|Cy|Sigma|Amp|Int|dCx|dCy|dSigma|dAmp','estimate_nsource','1','estimate_func','gauss2dsimplefunc','interval_start','[200,366,466,566,666,766]','baseline_deltaT','100','bg_deltaT','20','AP_deltaT','20','edge_allowance','5','display_fitting','true');
+%   Parameter=struct('selected_data','1','parameter_space','Cx|Cy|Sigma|Amp|Int|dCx|dCy|dSigma|dAmp','estimate_nsource','1','estimate_func','gauss2dsimplefunc','interval_start','[200,366,466,566,666,766]','baseline_deltaT','100','bg_deltaT','20','AP_deltaT','20','edge_allowance','5','display_fitting','true','localise','[]');
 %   selected_data=data index, 1 means previous generated data
 %   parameter_space=Cx|Cy|Sigma|Amp|Int|res|dCx|dCy|dSigma|dAmp
 %   estimate_nsource=integer(>=0); number of gaussian center in one frame fit
@@ -15,6 +15,7 @@ function [ status, message ] = op_PSLocalisation( data_handle, option, varargin 
 %   interval_start= 1x(m+1) vector or 'auto\d*'; starting time point for [background,1AP,2AP,...mAP], auto uses AP_deltaT as minimum peak distance in findpeaks function
 %   edge_allowance=scalar(>=0); off the edge c(x,y) bounds as multiples of (dx,dy)
 %   display_fitting=1|0;    display figure for fitting
+%   localise=[];           localised x,y coordinates
 %--------------------------------------------------------------------------
 %--------------------------------------------------------------------------
 %   HEADER END
@@ -32,7 +33,8 @@ parameters=struct('note','',...
     'AP_deltaT',20,...
     'interval_start',[200,366,466,566,666,766],...
     'edge_allowance',5,...
-    'display_fitting',true);
+    'display_fitting',true,...
+    'localise',true);
 
 % assume worst
 status=false;
@@ -208,6 +210,8 @@ try
                                 otherwise
                                     data_handle.data(current_data).datainfo.display_fitting=false;
                             end
+                        case 'localise'
+                            data_handle.data(current_data).datainfo.localise=str2num(val);
                         otherwise
                             message=sprintf('%s\nUnauthorised to change %s',message,parameters);
                             status=false;
@@ -227,7 +231,6 @@ try
             % calculate data using operation
             for current_data=data_idx
                 parent_data=data_handle.data(current_data).datainfo.parent_data_idx;
-                data_handle.data(current_data).dataval=[];
                 switch data_handle.data(parent_data).datatype
                     case {'DATA_IMAGE'}%originated from 3D/4D traces_image
                         % go through each selected data
@@ -238,6 +241,13 @@ try
                         estn=data_handle.data(current_data).datainfo.estimate_nsource;
                         fit2dfunc=data_handle.data(current_data).datainfo.estimate_func;
                         doplot=data_handle.data(current_data).datainfo.display_fitting;
+                        if isempty(data_handle.data(current_data).datainfo.localise)
+                            dolocalise=true;
+                        else
+                            dolocalise=false;
+                            allestimates=data_handle.data(current_data).datainfo.localise;
+                        end
+                        data_handle.data(current_data).dataval=[];
                         ninterval=numel(signalstart);   % nubmer of intervals
                         if numel(APdt)==1
                             signalinterval=[signalstart,signalstart+[baselinedt,repmat(APdt,1,ninterval-1)]'];  % time intervals
@@ -326,13 +336,14 @@ try
                             if partidx==1
                                 % background image
                                 bgimg=tempimg;
+                                Fsimg=tempimg;Fbimg=tempimg;
                                 tracetimeidx=timeidx;bgtimeidx=timeidx;
                                 titletext='baseline';
                             else
                                 timestamp(partidx)=signalinterval(partidx,1);
                                 bgtimeidx=(Tdata>=signalinterval(partidx,1)-bgdt(partidx-1)&Tdata<signalinterval(partidx,1));
                                 titletext=sprintf('int%i|%g',partidx,signalinterval(partidx,1));
-                                tracetimeidx=(Tdata>=signalinterval(partidx,1)-bgdt(partidx-1)&Tdata<=10*(signalinterval(partidx,2)-signalinterval(partidx,1))+signalinterval(partidx,1));
+                                tracetimeidx=(Tdata>=signalinterval(partidx,1)-bgdt(partidx-1)&Tdata<=20*(signalinterval(partidx,2)-signalinterval(partidx,1))+signalinterval(partidx,1));
                                 if isempty(find(bgtimeidx, 1))
                                     % no background correction use baseline
 
@@ -340,10 +351,14 @@ try
                                     bgimg=squeeze(mean(signaldata(:,:,bgtimeidx),3));
                                 end
                                 if max(tempimg(:))>2*pnoiseimg
+                                    Fsimg=tempimg;
+                                    Fbimg=bgimg;
                                     % subtract background image
                                     tempimg=tempimg-bgimg;
                                 else
                                     tempimg=[];
+                                     Fsimg=[];
+                                    Fbimg=[];
                                 end
                             end
                             if ~isempty(tempimg)
@@ -352,6 +367,13 @@ try
                                 pnoise=std(tempimg(:));
                                 % get estimated minimum intensity
                                 pnoiseimg=squeeze(std(bgimg(:)));
+
+                                temporaltrace=squeeze(mean(signaldata(:,:,tracetimeidx),[1,2]));
+                                f0=squeeze(mean(signaldata(:,:,bgtimeidx),[1,2,3]));
+                                temporaltrace=(temporaltrace-f0)./f0;
+                                exportdata{partidx}.temporalall=[Tdata(tracetimeidx)',temporaltrace];
+
+                                
                                 if doplot
                                     % plot raw images in the first row
                                     hax=subplot(nplotrow,nplotcol,partidx,'Parent',hfig);
@@ -359,15 +381,10 @@ try
                                     xlim(hax,ybound);ylim(hax,xbound);
                                     axis(hax,'square');view(hax,[0 -90]);
                                     title(hax,titletext);
-
                                     % plot temporal profile
-                                    temporaltrace=squeeze(mean(signaldata(:,:,tracetimeidx),[1,2]));
-                                    f0=squeeze(mean(signaldata(:,:,bgtimeidx),[1,2,3]));
-                                    temporaltrace=(temporaltrace-f0)./f0;
                                     hax=subplot(nplotrow,nplotcol,nplotcol*1+partidx,'Parent',hfig);
                                     plot(hax,Tdata(tracetimeidx),temporaltrace,'b-');axis(hax,'square');hold(hax,'on');
                                     title(hax,'t profile');
-                                    exportdata{partidx}.temporalall=[Tdata(tracetimeidx)',temporaltrace];
                                 end
                                 %------
                                 % estimate position in x axis
@@ -379,42 +396,44 @@ try
                                     plot(hax,imgx,xprofile,'bo');axis(hax,'square');view(hax,[90 90]);hold(hax,'on');
                                     title(hax,'y profile');
                                 end
-                                if median(xprofile)>0
-                                    % try and find peak position firsts
-                                    [maxval,loc]=findpeaks(xprofile,'NPeaks',estn,'SortStr','descend');
-                                    if isempty(loc)
-                                        % if peak not found, use maximum
-                                        [maxval,loc]=max(xprofile);
-                                    end
-                                    % if number of peak is less than wanted
-                                    if numel(loc)<estn
-                                        peakpos=[imgx(loc);(rand(estn-numel(loc),1)-0.5)*xres*dx+mean(imgx)];
-                                        maxval=[maxval;repmat(max(maxval),(estn-numel(loc)),1)];
-                                    else
-                                        peakpos=imgx(loc);
-                                    end
-                                    % make educated guess
-                                    xinitestimates=[peakpos,repmat(dx,estn,1),maxval];
-                                    % set lower bound (center,sigma,amplitude)
-                                    lb=repmat([xbound(1)-edge_allowance*dx,dx,pnoise/estn],estn,1);
-                                    % set upper bound (center,sigma,amplitude)
-                                    ub=repmat([xbound(2)+edge_allowance*dx,diff(xbound)/2,satlevel/estn],estn,1);
-                                    % try to fit 1D gaussian
-                                    [xestimates,~,xexitflag,output] = fmincon(@chi2gauss1dfunc,xinitestimates,[],[],[],[],lb,ub,@mygausscon,options,imgx,xprofile,satlevel/numel(imgx));
-                                    if xexitflag>0
-                                        if doplot
-                                            for fidx=1:estn
-                                                plot(hax,imgx,gauss1dfunc(xestimates(fidx,:),imgx),'r--','LineWidth',3);
+                                if dolocalise
+                                    if median(xprofile)>0
+                                        % try and find peak position firsts
+                                        [maxval,loc]=findpeaks(xprofile,'NPeaks',estn,'SortStr','descend');
+                                        if isempty(loc)
+                                            % if peak not found, use maximum
+                                            [maxval,loc]=max(xprofile);
+                                        end
+                                        % if number of peak is less than wanted
+                                        if numel(loc)<estn
+                                            peakpos=[imgx(loc);(rand(estn-numel(loc),1)-0.5)*xres*dx+mean(imgx)];
+                                            maxval=[maxval;repmat(max(maxval),(estn-numel(loc)),1)];
+                                        else
+                                            peakpos=imgx(loc);
+                                        end
+                                        % make educated guess
+                                        xinitestimates=[peakpos,repmat(dx,estn,1),maxval];
+                                        % set lower bound (center,sigma,amplitude)
+                                        lb=repmat([xbound(1)-edge_allowance*dx,dx,pnoise/estn],estn,1);
+                                        % set upper bound (center,sigma,amplitude)
+                                        ub=repmat([xbound(2)+edge_allowance*dx,diff(xbound)/2,satlevel/estn],estn,1);
+                                        % try to fit 1D gaussian
+                                        [xestimates,~,xexitflag,output] = fmincon(@chi2gauss1dfunc,xinitestimates,[],[],[],[],lb,ub,@mygausscon,options,imgx,xprofile,satlevel/numel(imgx));
+                                        if xexitflag>0
+                                            if doplot
+                                                for fidx=1:estn
+                                                    plot(hax,imgx,gauss1dfunc(xestimates(fidx,:),imgx),'r--','LineWidth',3);
+                                                end
+                                                plot(hax,imgx,gauss1dfunc(xestimates,imgx),'b--','LineWidth',3);
+                                                ylim(hax,sort([0,max(xprofile)]));
                                             end
-                                            plot(hax,imgx,gauss1dfunc(xestimates,imgx),'b--','LineWidth',3);
-                                            ylim(hax,sort([0,max(xprofile)]));
+                                        else
+                                            xestimates=xinitestimates;
+                                            fprintf('%s\n',output.message);
                                         end
                                     else
-                                        xestimates=xinitestimates;
-                                        fprintf('%s\n',output.message);
+                                        fail=true;
                                     end
-                                else
-                                    fail=true;
                                 end
                                 %------
                                 % estimate position in y axis
@@ -426,67 +445,75 @@ try
                                     plot(hax,imgy,yprofile,'bo');axis(hax,'square');hold(hax,'on');
                                     title(hax,'x profile');
                                 end
-                                if median(yprofile)>0
-                                    % try and find peak position firsts
-                                    [maxval,loc]=findpeaks(yprofile,'NPeaks',estn,'SortStr','descend');
-                                    if isempty(loc)
-                                        % if peak not found, use maximum
-                                        [maxval,loc]=max(yprofile);
-                                    end
-                                    % if number of peak is less than wanted
-                                    if numel(loc)<estn
-                                        peakpos=[imgy(loc);(rand(estn-numel(loc),1)-0.5)*yres*dy+mean(imgy)];
-                                        maxval=[maxval;repmat(max(maxval),(estn-numel(loc)),1)];
-                                    else
-                                        peakpos=imgy(loc);
-                                    end
-                                    % make educated guess
-                                    yinitestimates=[peakpos,repmat(dy,estn,1),maxval];
-                                    % set lower bound (center,sigma,amplitude)
-                                    lb=repmat([ybound(1)-edge_allowance*dy,dy/2,pnoise/estn],estn,1);
-                                    % set upper bound (center,sigma,amplitude)
-                                    ub=repmat([ybound(2)+edge_allowance*dy,diff(ybound)/2,satlevel/estn],estn,1);
-                                    % try to fit 1D gaussian
-                                    [yestimates,~,yexitflag,output] = fmincon(@chi2gauss1dfunc,yinitestimates,[],[],[],[],lb,ub,@mygausscon,options,imgy,yprofile,satlevel/numel(imgx));
-                                    if yexitflag>0
-                                        if doplot
-                                            for fidx=1:estn
-                                                plot(hax,imgy,gauss1dfunc(yestimates(fidx,:),imgy),'r--','LineWidth',3);
+                                if dolocalise
+                                    if median(yprofile)>0
+                                        % try and find peak position firsts
+                                        [maxval,loc]=findpeaks(yprofile,'NPeaks',estn,'SortStr','descend');
+                                        if isempty(loc)
+                                            % if peak not found, use maximum
+                                            [maxval,loc]=max(yprofile);
+                                        end
+                                        % if number of peak is less than wanted
+                                        if numel(loc)<estn
+                                            peakpos=[imgy(loc);(rand(estn-numel(loc),1)-0.5)*yres*dy+mean(imgy)];
+                                            maxval=[maxval;repmat(max(maxval),(estn-numel(loc)),1)];
+                                        else
+                                            peakpos=imgy(loc);
+                                        end
+                                        % make educated guess
+                                        yinitestimates=[peakpos,repmat(dy,estn,1),maxval];
+                                        % set lower bound (center,sigma,amplitude)
+                                        lb=repmat([ybound(1)-edge_allowance*dy,dy/2,pnoise/estn],estn,1);
+                                        % set upper bound (center,sigma,amplitude)
+                                        ub=repmat([ybound(2)+edge_allowance*dy,diff(ybound)/2,satlevel/estn],estn,1);
+                                        % try to fit 1D gaussian
+                                        [yestimates,~,yexitflag,output] = fmincon(@chi2gauss1dfunc,yinitestimates,[],[],[],[],lb,ub,@mygausscon,options,imgy,yprofile,satlevel/numel(imgx));
+                                        if yexitflag>0
+                                            if doplot
+                                                for fidx=1:estn
+                                                    plot(hax,imgy,gauss1dfunc(yestimates(fidx,:),imgy),'r--','LineWidth',3);
+                                                end
+                                                plot(hax,imgy,gauss1dfunc(yestimates,imgy),'b--','LineWidth',3);
+                                                ylim(hax,sort([0,max(yprofile)]));
                                             end
-                                            plot(hax,imgy,gauss1dfunc(yestimates,imgy),'b--','LineWidth',3);
-                                            ylim(hax,sort([0,max(yprofile)]));
+                                        else
+                                            yestimates=yinitestimates;
+                                            fprintf('%s\n',output.message);
                                         end
                                     else
-                                        yestimates=yinitestimates;
-                                        fprintf('%s\n',output.message);
+                                        fail=true;
                                     end
-                                else
-                                    fail=true;
                                 end
                                 if ~fail
                                     %--------
-                                    % 2d gaussian estimates
-                                    switch fit2dfunc
-                                        case 'gauss2dsimplefunc'
-                                            % use xesitmate and yestimate to make a educated guess
-                                            initestimates=[xestimates(:,1),yestimates(:,1),min([xestimates(:,2),yestimates(:,2)],[],2),max([xestimates(:,3),yestimates(:,3)],[],2)];
-                                            % allow 5dx and 5dy variation from original estimate
-                                            xmin=xestimates(:,1)-edge_allowance*dx;xmax=xestimates(:,1)+edge_allowance*dx;
-                                            ymin=yestimates(:,1)-edge_allowance*dy;ymax=yestimates(:,1)+edge_allowance*dy;
-                                            % make lower and upper bound
-                                            lb=[xmin,ymin,min([xestimates(:,2),yestimates(:,2)],[],2)*0.5,min([xestimates(:,3),yestimates(:,3)],[],2)*0.5];
-                                            ub=[xmax,ymax,max([xestimates(:,2),yestimates(:,2)],[],2)*1.5,max([xestimates(:,3),yestimates(:,3)],[],2)*1.5];
-                                        case 'gauss2dgeneralfunc'
+                                    if dolocalise
+                                        % 2d gaussian estimates
+                                        switch fit2dfunc
+                                            case 'gauss2dsimplefunc'
+                                                % use xesitmate and yestimate to make a educated guess
+                                                initestimates=[xestimates(:,1),yestimates(:,1),min([xestimates(:,2),yestimates(:,2)],[],2),max([xestimates(:,3),yestimates(:,3)],[],2)];
+                                                % allow 5dx and 5dy variation from original estimate
+                                                xmin=xestimates(:,1)-edge_allowance*dx;xmax=xestimates(:,1)+edge_allowance*dx;
+                                                ymin=yestimates(:,1)-edge_allowance*dy;ymax=yestimates(:,1)+edge_allowance*dy;
+                                                % make lower and upper bound
+                                                lb=[xmin,ymin,min([xestimates(:,2),yestimates(:,2)],[],2)*0.5,min([xestimates(:,3),yestimates(:,3)],[],2)*0.5];
+                                                ub=[xmax,ymax,max([xestimates(:,2),yestimates(:,2)],[],2)*1.5,max([xestimates(:,3),yestimates(:,3)],[],2)*1.5];
+                                            case 'gauss2dgeneralfunc'
 
-                                            initestimates=[xestimates(:,1),yestimates(:,1),min([xestimates(:,2),yestimates(:,2)],[],2),min([xestimates(:,2),yestimates(:,2)],[],2),max([xestimates(:,3),yestimates(:,3)],[],2),0];
-                                            % allow 5dx and 5dy variation from original estimate
-                                            xmin=xestimates(:,1)-edge_allowance*dx;xmax=xestimates(:,1)+edge_allowance*dx;
-                                            ymin=yestimates(:,1)-edge_allowance*dy;ymax=yestimates(:,1)+edge_allowance*dy;
-                                            % make lower and upper bound
-                                            lb=[xmin,ymin,min([xestimates(:,2),yestimates(:,2)],[],2)*0.5,min([xestimates(:,2),yestimates(:,2)],[],2)*0.5,min([xestimates(:,3),yestimates(:,3)],[],2)*0.5,0];
-                                            ub=[xmax,ymax,max([xestimates(:,2),yestimates(:,2)],[],2)*1.5,max([xestimates(:,2),yestimates(:,2)],[],2)*1.5,max([xestimates(:,3),yestimates(:,3)],[],2)*1.5,180];
+                                                initestimates=[xestimates(:,1),yestimates(:,1),min([xestimates(:,2),yestimates(:,2)],[],2),min([xestimates(:,2),yestimates(:,2)],[],2),max([xestimates(:,3),yestimates(:,3)],[],2),0];
+                                                % allow 5dx and 5dy variation from original estimate
+                                                xmin=xestimates(:,1)-edge_allowance*dx;xmax=xestimates(:,1)+edge_allowance*dx;
+                                                ymin=yestimates(:,1)-edge_allowance*dy;ymax=yestimates(:,1)+edge_allowance*dy;
+                                                % make lower and upper bound
+                                                lb=[xmin,ymin,min([xestimates(:,2),yestimates(:,2)],[],2)*0.5,min([xestimates(:,2),yestimates(:,2)],[],2)*0.5,min([xestimates(:,3),yestimates(:,3)],[],2)*0.5,0];
+                                                ub=[xmax,ymax,max([xestimates(:,2),yestimates(:,2)],[],2)*1.5,max([xestimates(:,2),yestimates(:,2)],[],2)*1.5,max([xestimates(:,3),yestimates(:,3)],[],2)*1.5,180];
+                                        end
+                                    else
+                                        estimates=allestimates(:,partidx)';
+                                        initestimates=[estimates(1),estimates(2),estimates(3),estimates(3)];
+                                        lb=[estimates(1),estimates(2),0.1];
+                                        ub=[estimates(1),estimates(2),10];
                                     end
-
                                     % conditional function minimum search for a 2D gaussian
                                     [estimates,fval,exitflag,output] = fmincon(@chi2gauss2dfunc,initestimates,[],[],[],[],lb,ub,@mygausscon,optimset(options),imgx,imgy,tempimg,satlevel);
                                     if exitflag>0
@@ -503,125 +530,173 @@ try
                                             est_stderr=sqrt(abs(diag(inv(hessian))));
                                         end
                                         estimates(:,3)=abs(estimates(:,3));
-                                        switch fit2dfunc
-                                            case 'gauss2dsimplefunc'
-                                                fitimg=gauss2dsimplefunc(estimates,imgx,imgy);
-                                            case 'gauss2dgeneralfunc'
-                                                fitimg=gauss2dgeneralfunc(estimates,imgx,imgy);
-                                        end
-                                        resimg=(fitimg-tempimg);
-                                        I_total=trapz(imgx,trapz(imgy,fitimg,2));
-                                        estimates=estimates';
-                                        imgresidue=sqrt(mean(resimg(:).^2));
-                                        result(partidx,:)=[estimates(:)',I_total];
-                                        if nsource>1
-                                            est_stderr=reshape(est_stderr,nsource,4);
-                                            est_stderr=est_stderr(sortidx,:)';
-                                        end
-                                        result_err(partidx,:)=[est_stderr(:)',imgresidue];
-                                        if doplot
-                                            % plot fitted image
-                                            hax=subplot(nplotrow,nplotcol,nplotcol*4+partidx,'Parent',hfig);
-                                            mesh(hax,x,y,fitimg,'EdgeColor','none','FaceColor','interp');colormap('jet');
-                                            hold(hax,'on');
-                                            % plot estimated center
-                                            scatter(hax,estimates(2,:),estimates(1,:),30,'d','ko','filled');
-                                            title(hax,sprintf('fitted'));
-                                            xlim(hax,ybound);ylim(hax,xbound);
-                                            axis(hax,'square');view(hax,[0 -90]);
-
-                                            % draw residual between fitted and original image
-
-                                            hax=subplot(nplotrow,nplotcol,nplotcol*5+partidx,'Parent',hfig);
-                                            mesh(hax,x,y,resimg,'EdgeColor','none','FaceColor','interp');colormap('jet');
-                                            xlim(hax,ybound);ylim(hax,xbound);
-                                            axis(hax,'square');view(hax,[0 -90]);
-                                            title(hax,sprintf('residual:\n%0.3g',imgresidue));
-
-                                            % plot xy profiles
-                                            xprofile=nanmean(fitimg,2);xprofile=xprofile(:);
-                                            hax=subplot(nplotrow,nplotcol,nplotcol*2+partidx,'Parent',hfig);
-                                            plot(hax,imgx,xprofile,'r-','LineWidth',3);
-                                            yprofile=nanmean(fitimg,1);yprofile=yprofile(:);
-                                            hax=subplot(nplotrow,nplotcol,nplotcol*3+partidx,'Parent',hfig);
-                                            plot(hax,imgy,yprofile,'r-','LineWidth',3);
-
-                                            % plot radial profile
-                                            datainfo.X=imgx;datainfo.Y=imgy;datainfo.data_dim=[1,size(tempimg),1,1];
-                                            parameter.val_lb=-Inf;parameter.val_ub=Inf;parameter.dr=max(max(diff(datainfo.X)),max(diff(datainfo.Y)));
-                                            roi.name='CENTER';roi.coord=[estimates(2,:),estimates(1,:)];
-                                            hax=subplot(nplotrow,nplotcol,nplotcol*6+partidx,'Parent',hfig);
-                                            [r,v,~]=calculate_rprofile( tempimg, datainfo, parameter, roi );
-                                            plot(hax,r,v,'bo');axis(hax,'square');hold(hax,'on');
-                                            % export this
-                                            exportdata{partidx}.radialraw=[r',v'];
-                                            title(hax,'radial profile');
-                                            [r,v,~]=calculate_rprofile( fitimg, datainfo, parameter, roi );
-                                            plot(hax,r,v,'r-','LineWidth',3);
-                                            ylim(hax,[0 max(v)])
-                                            exportdata{partidx}.radialfit=[r',v'];
-
-                                            % plot peak temporal profile
-                                            delta=0.1;
-                                            posxidx=(imgx>=(estimates(1,:)-delta)&imgx<=(estimates(1,:)+delta));
-                                            posyidx=(imgy>=(estimates(2,:)-delta)&imgy<=(estimates(2,:)+delta));
-                                            temporaltrace=squeeze(mean(signaldata(posxidx,posyidx,tracetimeidx),[1,2]));
-                                            f0=squeeze(mean(signaldata(posxidx,posyidx,bgtimeidx),[1,2,3]));
-                                            temporaltrace=(temporaltrace-f0)./f0;
-                                            hax=subplot(nplotrow,nplotcol,nplotcol*1+partidx,'Parent',hfig);
-                                            plot(hax,Tdata(tracetimeidx),temporaltrace,'r-','LineWidth',1);
-
-                                            exportdata{partidx}.temporalsource=[Tdata(tracetimeidx)',temporaltrace];
-                                            exportdata{partidx}.estimate=[signalinterval(partidx,1),result(partidx,:)];
-
-                                            % plot temporal profile
-                                            temporaltrace=squeeze(mean(signaldata(:,:,tracetimeidx),[1,2]));
-                                            f0=squeeze(mean(signaldata(:,:,bgtimeidx),[1,2,3]));
-                                            temporaltrace=(temporaltrace-f0)./f0;
-                                            hax=subplot(nplotrow,nplotcol,nplotcol*1+partidx,'Parent',hfig);
-                                            plot(hax,Tdata(tracetimeidx),temporaltrace,'b-');axis(hax,'square');hold(hax,'on');
-                                            title(hax,'t profile');
-                                            exportdata{partidx}.temporalall=[Tdata(tracetimeidx)',temporaltrace];
-
-                                            if partidx>1
-                                                plot(hax,[signalinterval(partidx,1),signalinterval(partidx,1)],[-0.05,0.5],'k--','LineWidth',0.5);
-                                                plot(hax,[signalinterval(partidx,1)-bgdt(partidx-1),signalinterval(partidx,1)-bgdt(partidx-1)],[-0.05,0.5],'k-','LineWidth',1);
-                                                plot(hax,[signalinterval(partidx,2),signalinterval(partidx,2)],[-0.05,0.5],'k--','LineWidth',0.5);
-
-                                                xlim(hax,[signalinterval(partidx,1)-10,signalinterval(partidx,1)+50]);
-                                            end
-                                        end
                                     else
+                                        estimates=allestimates(:,partidx)';
+                                        est_stderr=nan(numel(estimates),1);
                                         fprintf('%s\n',output.message);
                                     end
-                                end
-                            else
+                                    switch fit2dfunc
+                                        case 'gauss2dsimplefunc'
+                                            fitimg=gauss2dsimplefunc(estimates,imgx,imgy);
+                                        case 'gauss2dgeneralfunc'
+                                            fitimg=gauss2dgeneralfunc(estimates,imgx,imgy);
+                                    end
+                                    resimg=(fitimg-tempimg);
+                                    I_total=trapz(imgx,trapz(imgy,fitimg,2));
+                                    estimates=estimates';
+                                    imgresidue=sqrt(mean(resimg(:).^2));
+                                    result(partidx,:)=[estimates(:)',I_total];
+                                    if nsource>1
+                                        est_stderr=reshape(est_stderr,nsource,4);
+                                        est_stderr=est_stderr(sortidx,:)';
+                                    end
+                                    result_err(partidx,:)=[est_stderr(:)',imgresidue];
 
+                                    shift_size=round(([mean(y(:,1));mean(x(1,:))]-estimates(1:2,1))./[dy;dx]);
+                                    exportdata{partidx}.fitimg=circshift(circshift(fitimg,shift_size(1),1),shift_size(2),2);
+                                    exportdata{partidx}.rawimg=circshift(circshift(tempimg,shift_size(1),1),shift_size(2),2);
+                                    exportdata{partidx}.Fsimg=circshift(circshift(Fsimg,shift_size(1),1),shift_size(2),2);
+                                    exportdata{partidx}.Fbimg=circshift(circshift(Fbimg,shift_size(1),1),shift_size(2),2);
+                                    if shift_size(1)>0
+                                        exportdata{partidx}.rawimg(1:shift_size,:)=nan;
+                                         exportdata{partidx}.fitimg(1:shift_size,:)=nan;
+                                         exportdata{partidx}.Fsimg(1:shift_size,:)=nan;
+                                         exportdata{partidx}.Fbimg(1:shift_size,:)=nan;
+                                    elseif shift_size(1)<0
+                                        exportdata{partidx}.rawimg(end+shift_size+1:end,:)=nan;
+                                        exportdata{partidx}.fitimg(end+shift_size+1:end,:)=nan;
+                                          exportdata{partidx}.Fsimg(end+shift_size+1:end,:)=nan;
+                                        exportdata{partidx}.Fbimg(end+shift_size+1:end,:)=nan;
+                                    end
+                                    if shift_size(2)>0
+                                        exportdata{partidx}.rawimg(:,1:shift_size)=nan;
+                                        exportdata{partidx}.fitimg(:,1:shift_size)=nan;
+                                         exportdata{partidx}.Fsimg(:,1:shift_size)=nan;
+                                        exportdata{partidx}.Fbimg(:,1:shift_size)=nan;
+                                    elseif shift_size(1)<0
+                                        exportdata{partidx}.rawimg(:,end+shift_size+1:end)=nan;
+                                        exportdata{partidx}.fitimg(:,end+shift_size+1:end)=nan;
+                                         exportdata{partidx}.Fsimg(:,end+shift_size+1:end)=nan;
+                                        exportdata{partidx}.Fbimg(:,end+shift_size+1:end)=nan;
+                                    end
+
+                                     exportdata{partidx}.x=x;
+                                     exportdata{partidx}.y=y;
+
+                                    if doplot
+                                        % plot fitted image
+                                        hax=subplot(nplotrow,nplotcol,nplotcol*4+partidx,'Parent',hfig);
+                                        mesh(hax,x,y,fitimg,'EdgeColor','none','FaceColor','interp');colormap('jet');
+                                        hold(hax,'on');
+                                        % plot estimated center
+                                        scatter(hax,estimates(2,:),estimates(1,:),30,'d','ko','filled');
+                                        title(hax,sprintf('fitted'));
+                                        xlim(hax,ybound);ylim(hax,xbound);
+                                        axis(hax,'square');view(hax,[0 -90]);
+                                    end
+
+                                    if doplot
+                                        % draw residual between fitted and original image
+                                        hax=subplot(nplotrow,nplotcol,nplotcol*5+partidx,'Parent',hfig);
+                                        mesh(hax,x,y,resimg,'EdgeColor','none','FaceColor','interp');colormap('jet');
+                                        xlim(hax,ybound);ylim(hax,xbound);
+                                        axis(hax,'square');view(hax,[0 -90]);
+                                        title(hax,sprintf('residual:\n%0.3g',imgresidue));
+                                    end
+
+                                    if doplot
+                                        % plot xy profiles
+                                        xprofile=nanmean(fitimg,2);xprofile=xprofile(:);
+                                        hax=subplot(nplotrow,nplotcol,nplotcol*2+partidx,'Parent',hfig);
+                                        plot(hax,imgx,xprofile,'r-','LineWidth',3);
+                                        yprofile=nanmean(fitimg,1);yprofile=yprofile(:);
+                                        hax=subplot(nplotrow,nplotcol,nplotcol*3+partidx,'Parent',hfig);
+                                        plot(hax,imgy,yprofile,'r-','LineWidth',3);
+                                    end
+
+
+                                    % plot radial profile
+                                    datainfo.X=imgx;datainfo.Y=imgy;datainfo.data_dim=[1,size(tempimg),1,1];
+                                    parameter.val_lb=-Inf;parameter.val_ub=Inf;parameter.dr=max(max(diff(datainfo.X)),max(diff(datainfo.Y)));
+                                    roi.name='CENTER';roi.coord=[estimates(2,:),estimates(1,:)];
+                                    [r,v,~]=calculate_rprofile( tempimg, datainfo, parameter, roi );
+                                    % export this
+                                    exportdata{partidx}.radialraw=[r',v'];
+                                    if doplot
+                                        hax=subplot(nplotrow,nplotcol,nplotcol*6+partidx,'Parent',hfig);
+                                        plot(hax,r,v,'bo');axis(hax,'square');hold(hax,'on');
+                                    end
+                                    [r,v,~]=calculate_rprofile( fitimg, datainfo, parameter, roi );
+                                    exportdata{partidx}.radialfit=[r',v'];
+
+                                    if doplot
+                                        title(hax,'radial profile');
+                                        plot(hax,r,v,'r-','LineWidth',3);
+                                        ylim(hax,[0 max(v)+0.01]);
+                                    end
+
+                                    % plot peak temporal profile
+                                    delta=0.1;
+                                    posxidx=(imgx>=(estimates(1,:)-delta)&imgx<=(estimates(1,:)+delta));
+                                    posyidx=(imgy>=(estimates(2,:)-delta)&imgy<=(estimates(2,:)+delta));
+                                    temporaltrace=squeeze(mean(signaldata(posxidx,posyidx,tracetimeidx),[1,2]));
+                                    f0=squeeze(mean(signaldata(posxidx,posyidx,bgtimeidx),[1,2,3]));
+                                    temporaltrace=(temporaltrace-f0)./f0;
+                                    exportdata{partidx}.temporalsource=[Tdata(tracetimeidx)',temporaltrace];
+                                    exportdata{partidx}.estimate=[signalinterval(partidx,1),result(partidx,:)];
+                                    if doplot
+                                        hax=subplot(nplotrow,nplotcol,nplotcol*1+partidx,'Parent',hfig);
+                                        plot(hax,Tdata(tracetimeidx),temporaltrace,'r-','LineWidth',1);
+                                    end
+
+                                    % plot temporal profile
+                                    temporaltrace=squeeze(mean(signaldata(:,:,tracetimeidx),[1,2]));
+                                    f0=squeeze(mean(signaldata(:,:,bgtimeidx),[1,2,3]));
+                                    temporaltrace=(temporaltrace-f0)./f0;
+                                    exportdata{partidx}.temporalall=[Tdata(tracetimeidx)',temporaltrace];
+                                    if doplot
+                                        hax=subplot(nplotrow,nplotcol,nplotcol*1+partidx,'Parent',hfig);
+                                        plot(hax,Tdata(tracetimeidx),temporaltrace,'b-');axis(hax,'square');hold(hax,'on');
+                                        title(hax,'t profile');
+                                    end
+
+                                    if partidx>1
+                                        plot(hax,[signalinterval(partidx,1),signalinterval(partidx,1)],[-0.05,0.5],'k--','LineWidth',0.5);
+                                        plot(hax,[signalinterval(partidx,1)-bgdt(partidx-1),signalinterval(partidx,1)-bgdt(partidx-1)],[-0.05,0.5],'k-','LineWidth',1);
+                                        plot(hax,[signalinterval(partidx,2),signalinterval(partidx,2)],[-0.05,0.5],'k--','LineWidth',0.5);
+
+                                        xlim(hax,[signalinterval(partidx,1)-10,signalinterval(partidx,1)+50]);
+                                    end
+                                else
+
+                                end
                             end
                         end
-                        delete(waitbar_handle);       % DELETE the waitbar; don't try to CLOSE it.
-                        save(regexprep(cat(2,data_handle.data(current_data).dataname,'.m'),'[|]','_'),"exportdata",'-mat');
-                        data_handle.data(current_data).dataval(:,1,1,1,:)=[result,result_err]';
-                        data_handle.data(current_data).datainfo.t=t;
-                        data_handle.data(current_data).datainfo.dt=1;
-                        data_handle.data(current_data).datainfo.X=1;
-                        data_handle.data(current_data).datainfo.dX=1;
-                        data_handle.data(current_data).datainfo.Y=1;
-                        data_handle.data(current_data).datainfo.dY=1;
-                        data_handle.data(current_data).datainfo.T=timestamp;
-                        data_handle.data(current_data).datainfo.dT=1;
-                        data_handle.data(current_data).datainfo.data_dim=size(data_handle.data(current_data).dataval);
-                        data_handle.data(current_data).datatype=data_handle.get_datatype(current_data);
-                        data_handle.data(current_data).datainfo.last_change=datestr(now);
-                        message=sprintf('%s\nData %s to %s %s calculated.',message,num2str(parent_data),num2str(current_data),data_handle.data(current_data).datainfo.operator);
-                        status=true;
                 end
+                delete(waitbar_handle);       % DELETE the waitbar; don't try to CLOSE it.
+                save(regexprep(cat(2,data_handle.data(current_data).dataname,'.m'),'[|]','_'),"exportdata",'-mat');
+                data_handle.data(current_data).dataval(:,1,1,1,:)=[result,result_err]';
+                data_handle.data(current_data).datainfo.t=t;
+                data_handle.data(current_data).datainfo.dt=1;
+                data_handle.data(current_data).datainfo.X=1;
+                data_handle.data(current_data).datainfo.dX=1;
+                data_handle.data(current_data).datainfo.Y=1;
+                data_handle.data(current_data).datainfo.dY=1;
+                data_handle.data(current_data).datainfo.T=timestamp;
+                data_handle.data(current_data).datainfo.dT=1;
+                data_handle.data(current_data).datainfo.data_dim=size(data_handle.data(current_data).dataval);
+                data_handle.data(current_data).datatype=data_handle.get_datatype(current_data);
+                data_handle.data(current_data).datainfo.last_change=datestr(now);
+                message=sprintf('%s\nData %s to %s %s calculated.',message,num2str(parent_data),num2str(current_data),data_handle.data(current_data).datainfo.operator);
+                status=true;
             end
-            %--------clean up------------------------
-            % close waitbar if exist
-            if exist('waitbar_handle','var')&&ishandle(waitbar_handle)
-                delete(waitbar_handle);
-            end
+    end
+
+
+    %--------clean up------------------------
+    % close waitbar if exist
+    if exist('waitbar_handle','var')&&ishandle(waitbar_handle)
+        delete(waitbar_handle);
     end
     %-------- error handle ----------------------
 catch exception
