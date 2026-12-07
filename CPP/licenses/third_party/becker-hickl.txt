@@ -1,0 +1,84 @@
+Becker & Hickl SPCM / DCC runtime
+=================================
+
+FIMAS optionally drives Becker & Hickl SPC photon-counting modules and DCC
+detector-control cards for LIVE ACQUISITION. This backend is compiled in ONLY
+when the build is configured with the CMake option FIMAS_ENABLE_BH_SPC=ON (the
+"rig" build). The default build is analysis-only, links none of these
+components, bundles none of these files, and this notice does not apply to it.
+
+Components
+----------
+Shipped with a rig build, when found in the SDK folders at build time:
+
+    spcm64.dll      SPCM DLL   — control of B&H SPC / DPC modules
+    dcc64.dll       DCC DLL    — control of B&H DCC detector-control cards
+    config/spcm.ini            — starting-point SPCM parameter file
+
+Used at BUILD time only (not shipped):
+
+    Spcm_def.h, spcm64.lib     SPCM headers and import library
+    dcc_def.h,  dcc64.lib      DCC headers and import library
+
+Copyright and license
+---------------------
+All of the above are proprietary components of Becker & Hickl GmbH
+<https://www.becker-hickl.com> and are supplied by Becker & Hickl with their
+SPCM software suite and their hardware. They are NOT part of FIMAS, are NOT
+covered by FIMAS's GPLv3 license, and no license to them is granted by FIMAS.
+
+    Copyright (c) Becker & Hickl GmbH. All rights reserved.
+
+The vendor documentation FIMAS was developed against —
+
+    "SPC / SPCM Dynamic Link Libraries, User Manual", version 5.0, March 2023
+    "DCC Dynamic Link Libraries, User Manual",        version 1.4, February 2023
+
+— describes the API but states no redistribution terms. Anyone redistributing a
+rig build outside their own organisation should obtain Becker & Hickl's written
+position on redistributing spcm64.dll / dcc64.dll before doing so.
+
+The DLL is licence-key protected
+--------------------------------
+SPC_init verifies a Becker & Hickl licence number held in the Windows registry.
+On a machine without a valid one it fails with:
+
+    INIT_SPC_WRONG_LICENSE      (-8)  corrupted licence key
+    INIT_SPC_NO_LICENSE        (-10)  licence key not read from registry
+    INIT_SPC_LICENSE_NOT_VALID (-11)  licence is not valid for the SPCM DLL
+    INIT_SPC_LICENSE_DATE_EXP  (-12)  licence date expired
+
+(values from BH/SPCM/Spcm_def.h, which is authoritative for them)
+
+Bundling the DLL therefore does NOT make acquisition work on a machine that has
+no B&H licence — the licence lives in the registry and is put there by B&H's own
+SPCM installation, which any usable rig has. This is worth knowing when deciding
+whether to bundle the DLLs at all, or to rely solely on the run-time locator
+described below.
+
+How FIMAS loads them
+--------------------
+A rig build DELAY-LOADS both DLLs (/DELAYLOAD:spcm64.dll /DELAYLOAD:dcc64.dll)
+and hooks the delay-load failure in tools/fimas_viewer/src/bh_dll_locate.cpp, which
+retries from the machine's installed SPCM / DCC folders. Consequences:
+
+  * A rig build STARTS and does offline analysis normally even when neither DLL
+    is present; only connecting to hardware fails, with a clear message.
+  * The DLLs are used as unmodified, dynamically-linked libraries — FIMAS
+    neither modifies them nor incorporates any part of them into its own binary
+    beyond the import stubs generated from B&H's headers.
+
+FIMAS's own GPLv3 license — open point
+--------------------------------------
+FIMAS is distributed under the GPLv3 (see ../../LICENSE). A rig build links a
+proprietary library, and the GPL's terms for combining a GPL work with a
+GPL-incompatible library are not automatically satisfied by dynamic linking.
+As the sole copyright holder of FIMAS, the author may grant an additional
+permission under GPLv3 section 7 expressly allowing FIMAS to be linked with and
+distributed alongside the Becker & Hickl SPCM/DCC libraries. If rig builds are
+ever distributed to third parties, that exception should be added to LICENSE (or
+to a COPYING.EXCEPTIONS file referenced from it) and this notice updated to
+point at it.
+
+This note records the position for whoever packages a rig build; it is not
+legal advice.
