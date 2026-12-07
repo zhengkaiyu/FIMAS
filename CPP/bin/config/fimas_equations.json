@@ -1,0 +1,238 @@
+{
+  "format_version": 1,
+  "_readme": "MapFunc equation library. Each entry is a 1-to-1 mapping y = f(x) applied per pixel by the MapFunc operator. 'expression' is the free-form formula in x; pass it to MapFunc as {\"mode\":\"expression\",\"expr\":\"<expression>\"} and the plugin's built-in evaluator computes it (ops + - * / ^, funcs exp/log/log10/sqrt/sin/cos/tan/abs, const pi). 'mode'/'params' is the equivalent typed form for the closed-form modes (affine | polynomial | logistic | inverse_logistic). Users may add their own entries; the GUI will also save user functions here. The calcium-calibration curves are the inverse-Hill form y = x0*((a1-x)/(x-a2))^(1/p), mapping a FLIM NTC/lifetime value x to [Ca2+]. They are instrument/dye/temperature specific — pick the row matching your setup. Imported verbatim from matlab_fimas/usr/ops/op_MapFunc.m (comments preserved in 'notes').",
+  "variable": "x",
+  "functions": [
+    {
+      "name": "Identity",
+      "category": "general",
+      "expression": "x",
+      "mode": "affine",
+      "params": { "a": 1.0, "b": 0.0 },
+      "notes": "Pass-through (no change)."
+    },
+    {
+      "name": "Linear (a*x + b)",
+      "category": "general",
+      "expression": "a*x + b",
+      "mode": "affine",
+      "params": { "a": 1.0, "b": 0.0 },
+      "notes": "Generic affine scaling/offset; set a and b."
+    },
+    {
+      "name": "Percent to fraction",
+      "category": "general",
+      "expression": "x/100",
+      "mode": "affine",
+      "params": { "a": 0.01, "b": 0.0 },
+      "notes": "Divide by 100."
+    },
+    {
+      "name": "Square (x^2)",
+      "category": "general",
+      "expression": "x^2",
+      "mode": "polynomial",
+      "params": { "coefficients": [0.0, 0.0, 1.0] },
+      "notes": "Polynomial c0 + c1*x + c2*x^2."
+    },
+    {
+      "name": "Quadratic (c0 + c1*x + c2*x^2)",
+      "category": "general",
+      "expression": "c0 + c1*x + c2*x^2",
+      "mode": "polynomial",
+      "params": { "coefficients": [0.0, 1.0, 0.0] },
+      "notes": "Generic polynomial; edit coefficients (low order first)."
+    },
+    {
+      "name": "Reciprocal (1/x)",
+      "category": "general",
+      "expression": "1/x",
+      "mode": "expression",
+      "params": {},
+      "notes": "Uses mode=expression."
+    },
+    {
+      "name": "Natural log (ln x)",
+      "category": "general",
+      "expression": "log(x)",
+      "mode": "expression",
+      "params": {},
+      "notes": "Uses mode=expression."
+    },
+    {
+      "name": "Log base 10",
+      "category": "general",
+      "expression": "log10(x)",
+      "mode": "expression",
+      "params": {},
+      "notes": "Uses mode=expression."
+    },
+    {
+      "name": "Exponential (e^x)",
+      "category": "general",
+      "expression": "exp(x)",
+      "mode": "expression",
+      "params": {},
+      "notes": "Uses mode=expression."
+    },
+    {
+      "name": "Square root",
+      "category": "general",
+      "expression": "sqrt(x)",
+      "mode": "expression",
+      "params": {},
+      "notes": "Uses mode=expression."
+    },
+
+    {
+      "name": "OGB-1 — Leica SP8 confocal, 9ns, 1det 37C",
+      "category": "calcium_calibration",
+      "dye": "OGB1",
+      "expression": "112.26053*((0.07608-x)/(x-0.37071))^(1/1.14805)",
+      "mode": "inverse_logistic",
+      "params": { "x0": 112.26053, "a1": 0.07608, "a2": 0.37071, "p": 1.14805 },
+      "notes": "LEICA SP8 FLIM confocal 9ns interval; OGB1; 1det_37C"
+    },
+    {
+      "name": "Cal-590 — Leica SP8 confocal, 1det 37C",
+      "category": "calcium_calibration",
+      "dye": "Cal590",
+      "expression": "42.37263*((0.10811-x)/(x-0.23606))^(1/2.1904)",
+      "mode": "inverse_logistic",
+      "params": { "x0": 42.37263, "a1": 0.10811, "a2": 0.23606, "p": 2.1904 },
+      "notes": "Cal590; 1det 37C"
+    },
+    {
+      "name": "BH NCPCA test, 1det 32C",
+      "category": "calcium_calibration",
+      "expression": "121.58582*((1.14801-x)/(x-11.02362))^(1/1.3827)",
+      "mode": "inverse_logistic",
+      "params": { "x0": 121.58582, "a1": 1.14801, "a2": 11.02362, "p": 1.3827 },
+      "notes": "BH NCPCA test; 1det_32C"
+    },
+    {
+      "name": "BH 2ns NTC, 1det 19C",
+      "category": "calcium_calibration",
+      "expression": "151.91127*((0.26097-x)/(x-0.78784))^(1/1.09167)",
+      "mode": "inverse_logistic",
+      "params": { "x0": 151.91127, "a1": 0.26097, "a2": 0.78784, "p": 1.09167 },
+      "notes": "BH 2ns NTC interval; 1det_19C"
+    },
+    {
+      "name": "BH 2ns NTC, 1det 29C",
+      "category": "calcium_calibration",
+      "expression": "151.57067*((0.25048-x)/(x-0.78664))^(1/1.09806)",
+      "mode": "inverse_logistic",
+      "params": { "x0": 151.57067, "a1": 0.25048, "a2": 0.78664, "p": 1.09806 },
+      "notes": "BH 2ns NTC interval; 1det_29C"
+    },
+    {
+      "name": "BH 2ns NTC, 1det 32C",
+      "category": "calcium_calibration",
+      "expression": "150.79112*((0.24551-x)/(x-0.78859))^(1/1.08849)",
+      "mode": "inverse_logistic",
+      "params": { "x0": 150.79112, "a1": 0.24551, "a2": 0.78859, "p": 1.08849 },
+      "notes": "BH 2ns NTC interval; 1det_32C"
+    },
+    {
+      "name": "BH 9ns NTC, 2det 19C",
+      "category": "calcium_calibration",
+      "expression": "136.49971*((0.09783-x)/(x-0.39175))^(1/1.10709)",
+      "mode": "inverse_logistic",
+      "params": { "x0": 136.49971, "a1": 0.09783, "a2": 0.39175, "p": 1.10709 },
+      "notes": "BH 9ns NTC interval; 2det_19C"
+    },
+    {
+      "name": "BH 9ns NTC, 1det 19C",
+      "category": "calcium_calibration",
+      "expression": "164.44795*((0.06528-x)/(x-0.40378))^(1/1.0953)",
+      "mode": "inverse_logistic",
+      "params": { "x0": 164.44795, "a1": 0.06528, "a2": 0.40378, "p": 1.0953 },
+      "notes": "BH 9ns NTC interval; 1det_19C"
+    },
+    {
+      "name": "BH 9ns NTC, 1det 32C",
+      "category": "calcium_calibration",
+      "expression": "165.63428*((0.06433-x)/(x-0.39384))^(1/1.09587)",
+      "mode": "inverse_logistic",
+      "params": { "x0": 165.63428, "a1": 0.06433, "a2": 0.39384, "p": 1.09587 },
+      "notes": "BH 9ns NTC interval; 1det_32C"
+    },
+    {
+      "name": "PQ 9ns NTC, 1det 33C (ION)",
+      "category": "calcium_calibration",
+      "expression": "233.97304*((0.07434-x)/(x-0.37527))^(1/1.08896)",
+      "mode": "inverse_logistic",
+      "params": { "x0": 233.97304, "a1": 0.07434, "a2": 0.37527, "p": 1.08896 },
+      "notes": "PQ 9ns NTC interval; 1det_33C_9ns (ION)"
+    },
+    {
+      "name": "PQ high-gain NTC 5-11ns, 1det 33C (ION)",
+      "category": "calcium_calibration",
+      "expression": "280.12795*((0.00262-x)/(x-0.16096))^(1/1.08213)",
+      "mode": "inverse_logistic",
+      "params": { "x0": 280.12795, "a1": 0.00262, "a2": 0.16096, "p": 1.08213 },
+      "notes": "PQ 1det_33C_hg_NTC(5-11ns) (ION)"
+    },
+    {
+      "name": "PQ 9ns NTC, 1det 33C (UCL)",
+      "category": "calcium_calibration",
+      "expression": "181.39721*((0.08885-x)/(x-0.38816))^(1/1.25546)",
+      "mode": "inverse_logistic",
+      "params": { "x0": 181.39721, "a1": 0.08885, "a2": 0.38816, "p": 1.25546 },
+      "notes": "PQ 1det_33C_9ns (UCL)"
+    },
+    {
+      "name": "OGB-1 — BH femtonics, 9ns NTC, 1det 33C",
+      "category": "calcium_calibration",
+      "dye": "OGB1",
+      "expression": "128.54063*((0.06294-x)/(x-0.37057))^(1/1.12492)",
+      "mode": "inverse_logistic",
+      "params": { "x0": 128.54063, "a1": 0.06294, "a2": 0.37057, "p": 1.12492 },
+      "notes": "BH femtonics 9ns NTC interval; 1det_33C_UG_9ns"
+    },
+    {
+      "name": "BH femtonics 9ns NTC, 1det 34C (Olga T)",
+      "category": "calcium_calibration",
+      "expression": "146.58*((0.09048-x)/(x-0.32))^(1/1.03059)",
+      "mode": "inverse_logistic",
+      "params": { "x0": 146.58, "a1": 0.09048, "a2": 0.32, "p": 1.03059 },
+      "notes": "Olga T; BH femtonics 9ns NTC interval; 1det_34C_UG_9ns"
+    },
+    {
+      "name": "BH femtonics 9ns NTC, 1det 34C (KAI) [default]",
+      "category": "calcium_calibration",
+      "expression": "139.06885*((0.08921-x)/(x-0.37016))^(1/0.99636)",
+      "mode": "inverse_logistic",
+      "params": { "x0": 139.06885, "a1": 0.08921, "a2": 0.37016, "p": 0.99636 },
+      "notes": "BH femtonics 9ns NTC interval; 1det_34C_UG_9ns (KAI); MATLAB default calib_func"
+    },
+    {
+      "name": "OGB-2 — PQ 9ns NTC, 1det 32C",
+      "category": "calcium_calibration",
+      "dye": "OGB2",
+      "expression": "335.85038*((0.09304-x)/(x-0.34433))^(1/1.08089)",
+      "mode": "inverse_logistic",
+      "params": { "x0": 335.85038, "a1": 0.09304, "a2": 0.34433, "p": 1.08089 },
+      "notes": "OGB2; PQ 9ns NTC interval; 1det_32C_9ns"
+    },
+    {
+      "name": "Cal-590 @910nm — BH femtonics, 9ns NTC, 1det 33C",
+      "category": "calcium_calibration",
+      "dye": "Cal590",
+      "expression": "46.55257*((0.05829-x)/(x-0.2305))^(1/1.88335)",
+      "mode": "inverse_logistic",
+      "params": { "x0": 46.55257, "a1": 0.05829, "a2": 0.2305, "p": 1.88335 },
+      "notes": "Cal590 @910nm excitation; BH femtonics 9ns NTC interval; 1det_33C_UR_9ns"
+    },
+    {
+      "name": "Cal-590 @910nm — BH femtonics, 3ns NTC, 1det 33C (bg-corr)",
+      "category": "calcium_calibration",
+      "dye": "Cal590",
+      "expression": "46.65768*((0.14742-x)/(x-0.53825))^(1/1.95332)",
+      "mode": "inverse_logistic",
+      "params": { "x0": 46.65768, "a1": 0.14742, "a2": 0.53825, "p": 1.95332 },
+      "notes": "Cal590 @910nm excitation; BH femtonics 3ns NTC interval; 1det_33C_UR_3ns_bgcorr"
+    }
+  ]
+}
