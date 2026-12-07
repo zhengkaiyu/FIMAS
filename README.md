@@ -1,5 +1,5 @@
 # FIMAS
-Fluorescent Imaging Analysis Software
+Fluorescent Imaging Analysis Software (Use CPP version, download the zip file)
 
 Perform basic and specific analysis procedures on fluorescent microscopy and fluorescent lifetime imaging microscopy (FLIM) data.  It requires MATLAB with image processing and statistical toolboxes.  MATLAB version 2015 and above under windows environment is preferred.  Other versions and under OSX or Linux may have some bugs with regard to jvm display.
 
